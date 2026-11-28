@@ -3,7 +3,7 @@
   "title": "LancerLogin Chores plugin",
   "core": {
     "repository": "isriah/LancerLogin",
-    "tag": "v2.1.0-beta.12",
-    "commit": "2f1ef4c945a9d04d981d70c748ea2cfa01497d67"
+    "tag": "v2.1.0-beta.14",
+    "commit": "89ea6d37bf8dac954dd9638ca3593677129543db"
   }
 }

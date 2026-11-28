@@ -8,7 +8,7 @@ A LancerLogin module plugin that assigns rotating shop chores to the members che
 
 | Plugin | LancerLogin Core | Module SDK | Module contract |
 | --- | --- | --- | --- |
-| 0.1.x | the first release with module SDK 1.10.0 (after 2.1.0-beta.13) | `^1.10.0` | 1 |
+| 0.1.x | `>=2.1.0-beta.14 <3.0.0` | `^1.10.0` | 1 |
 
 ## Notion
 
