@@ -69,6 +69,13 @@ test("assigned in dry-run: nothing written or posted, but the message can be pre
   assert.equal(previewStatus(dry), "Would post to #chores. Not sent: dry-run is on.");
 });
 
+test("dry-run counts only the rows a live run would write: one per filled slot, none for an unfilled one", () => {
+  // The server reports no Notion rows in dry-run (every row is skipped), so the line must not fall back to every row on the page.
+  const rows = Array.from({ length: 11 }, (_, index) => ({ id: `a${index}`, status: index < 7 ? "assigned" : "unfilled", memberId: index < 7 ? `m${index}` : null }));
+  const dry = today({ dryRun: true, assign: pass({ notion: { written: 0, total: 0, failed: 0, uncertain: 0 }, discord: { state: "none", sentAtMs: null } }), counts: { slots: 11, filled: 7, unfilled: 4, expected: 7, checkedIn: 5, done: 0, doneOf: 7 }, assignments: rows as unknown as Today["assignments"] });
+  assert.equal(choreLogLine(dry), "Not written (dry-run): 7 rows would be created");
+});
+
 test("after the replacement, live: both passes, Notion confirmed, the post and the reply", () => {
   const after = today({
     assign: pass(), reassign: pass({ ranAtMs: Date.UTC(2026, 10, 30, 23, 30), replaced: 2, unfilled: 1, notion: { written: 2, total: 2, failed: 0, uncertain: 0 }, discord: { state: "sent", sentAtMs: at331 } }),

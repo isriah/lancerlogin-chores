@@ -182,7 +182,8 @@ export function choreLogLine(today: Today): string {
   if (!passes.length) return "Nothing yet";
   const sum = (key: keyof Pass["notion"]) => passes.reduce((total, pass) => total + pass.notion[key], 0);
   const total = sum("total"), written = sum("written"), failed = sum("failed"), uncertain = sum("uncertain");
-  if (today.dryRun) return `Not written (dry-run): ${plural(total || today.assignments.length, "row")} would be ${today.reassign && ran(today.reassign) ? "written" : "created"}`;
+  // In dry-run the server reports no rows (each one is skipped); a live run writes one per filled slot and none for an unfilled one.
+  if (today.dryRun) return `Not written (dry-run): ${plural(total || today.counts.filled, "row")} would be ${today.reassign && ran(today.reassign) ? "written" : "created"}`;
   if (total === 0) return "Nothing to write";
   if (written === total && !failed && !uncertain) return `${plural(written, "row")} written, all confirmed`;
   const parts = [`${written} of ${plural(total, "row")} written`];
