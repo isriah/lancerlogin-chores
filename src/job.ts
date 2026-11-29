@@ -24,7 +24,6 @@ const minute = 60_000;
 const catalogEvery = 3 * 60 * minute;
 const catalogStale = 6 * 60 * minute;
 const doneEvery = 10 * minute;
-const leaseMs = 2 * minute;
 const deliveryDays = 7;
 const cronUnits = 6;
 
@@ -56,11 +55,19 @@ export async function step(db: Database, services: JobServices, now: number): Pr
   const notionOk = Boolean(schema) && !connection?.rejectionCode;
   const date = localDate(now, zone);
 
-  // 1. The day's passes, when due. The catalogue is refreshed first when it is empty or stale.
-  const plan = await duePass(db, settings, date, localTime(now, zone));
+  // 1. The day's passes, when due. When the catalogue is empty or stale, one sweep of it runs first (finished or failed),
+  // then the pass goes ahead with what is there, so an empty Chores database or a Notion outage can't hold the pass up.
+  const time = localTime(now, zone);
+  const plan = await duePass(db, settings, date, time);
   if (plan) {
     const stale = !catalog?.count || (catalog.oldest ?? 0) < now - catalogStale;
-    if (plan === "assign" && stale && notionOk && await catalogStep(db, services, schema!, connection, now, true) === "worked") return "worked";
+    if (plan === "assign" && stale && notionOk) {
+      const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+      const dueMs = now - (minutes(time) - minutes(settings.assignTime) + 1) * minute;
+      const sync = await readSync(db, "catalog");
+      const tried = sync?.phase !== "read" && (sync?.finishedMs ?? 0) >= dueMs;
+      if (!tried) return catalogStep(db, services, schema!, connection, now, true);
+    }
     const day = await loadDay(db, now, date);
     const result = plan === "assign" ? await assignPass(db, day, "schedule", null, now) : await replacementPass(db, day, "schedule", null, now);
     if (!result.ok && (result.code === "no_meeting" || result.code === "no_chores" || result.code === "not_assigned")) await skipPass(db, date, plan, settings.dryRun, result.code, now);
@@ -115,10 +122,13 @@ async function assignmentMessage(db: Database, date: string, createdMs: number) 
 async function replacementMessage(db: Database, date: string, createdMs: number) {
   const [rows, retired, discordIds] = await Promise.all([
     db.prepare("SELECT chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND created_ms=? ORDER BY chore_name COLLATE NOCASE,slot").bind(installationId, date, createdMs).all<PostRow>(),
-    db.prepare("SELECT chore_page_id AS choreId,slot,member_name AS memberName FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND status='reassigned' AND updated_ms=?").bind(installationId, date, createdMs).all<{ choreId: string; slot: number; memberName: string | null }>(),
+    // Whom each new row replaced: the latest holder of the same slot made before the pass. Matched by slot, not by when a
+    // row was last touched, since Notion work rewrites updated_ms.
+    db.prepare("SELECT chore_page_id AS choreId,slot,member_name AS memberName,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND status='reassigned' AND created_ms<? ORDER BY created_ms").bind(installationId, date, createdMs).all<{ choreId: string; slot: number; memberName: string | null; createdMs: number }>(),
     people(db, date),
   ]);
-  const replaced = new Map((retired.results ?? []).map((row) => [`${row.choreId}:${row.slot}`, row.memberName ?? ""]));
+  const replaced = new Map<string, string>();
+  for (const row of retired.results ?? []) replaced.set(`${row.choreId}:${row.slot}`, row.memberName ?? "");
   const all = rows.results ?? [];
   const unfilled = new Map<string, number>();
   for (const row of all) if (row.status === "unfilled") unfilled.set(row.choreName, (unfilled.get(row.choreName) ?? 0) + 1);
@@ -137,12 +147,17 @@ function sendOutcome(discord: DiscordService, error: unknown, now: number): { st
 }
 
 async function discordStep(db: Database, services: JobServices, settings: Settings, date: string, now: number): Promise<Unit> {
-  const run = await db.prepare("SELECT run_date AS date,pass,discord_nonce AS nonce,created_ms AS createdMs FROM chores_runs WHERE installation_id=? AND dry_run=0 AND discord_state='pending' AND next_attempt_ms<=? AND lease_until_ms<=? AND run_date>=? ORDER BY run_date,pass").bind(installationId, now, now, addDays(date, -1)).first<{ date: string; pass: "assign" | "reassign"; nonce: string | null; createdMs: number }>();
+  // A replacement reply waits while its assignment post is still waiting to go out, so it can be a reply to it.
+  const run = await db.prepare(`SELECT run_date AS date,pass,discord_nonce AS nonce,created_ms AS createdMs FROM chores_runs r WHERE installation_id=? AND dry_run=0 AND discord_state='pending' AND next_attempt_ms<=? AND run_date>=?
+    AND NOT (pass='reassign' AND EXISTS (SELECT 1 FROM chores_runs a WHERE a.installation_id=r.installation_id AND a.run_date=r.run_date AND a.pass='assign' AND a.dry_run=0 AND a.discord_state='pending')) ORDER BY run_date,pass`)
+    .bind(installationId, now, addDays(date, -1)).first<{ date: string; pass: "assign" | "reassign"; nonce: string | null; createdMs: number }>();
   if (run) {
     const key = [installationId, run.date, run.pass] as const;
     if (!settings.discordChannelId) { await db.prepare("UPDATE chores_runs SET discord_state='none',updated_ms=? WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=0").bind(now, ...key).run(); return "worked"; }
     if (!await services.discord.ready()) return "idle";
-    const claimed = await db.prepare("UPDATE chores_runs SET lease_until_ms=?,attempts=attempts+1 WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=0 AND discord_state='pending' AND lease_until_ms<=?").bind(now + leaseMs, ...key, now).run();
+    // Claimed as uncertain before sending: if the Worker stops after Discord took the message, it is never sent again on
+    // its own. Only a clear answer moves it on: sent, failed, or back to pending after a rate limit.
+    const claimed = await db.prepare("UPDATE chores_runs SET discord_state='uncertain',attempts=attempts+1,updated_ms=? WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=0 AND discord_state='pending'").bind(now, ...key).run();
     if (claimed.meta?.changes !== 1) return "idle";
     const message = run.pass === "assign" ? await assignmentMessage(db, run.date, run.createdMs) : await replacementMessage(db, run.date, run.createdMs);
     if (!message) { await db.prepare("UPDATE chores_runs SET discord_state='none',lease_until_ms=0,updated_ms=? WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=0").bind(now, ...key).run(); return "worked"; }
@@ -153,12 +168,13 @@ async function discordStep(db: Database, services: JobServices, settings: Settin
     } catch (error) {
       const outcome = sendOutcome(services.discord, error, now);
       await db.prepare("UPDATE chores_runs SET discord_state=?,next_attempt_ms=?,lease_until_ms=0,last_error=?,updated_ms=? WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=0").bind(outcome.state, outcome.next, outcome.code, now, ...key).run();
+      if (outcome.state === "pending") return "idle";
     }
     return "worked";
   }
 
   // A reassignment an Operator made by hand: a reply naming the change. Claimed before sending; never resent.
-  const manual = await db.prepare("SELECT id,detail_json AS detail FROM chores_events WHERE installation_id=? AND kind='reassign.slot.discord_pending' ORDER BY created_ms LIMIT 1").bind(installationId).first<{ id: string; detail: string | null }>();
+  const manual = await db.prepare("SELECT id,detail_json AS detail FROM chores_events WHERE installation_id=? AND kind='reassign.slot.discord_pending' AND COALESCE(json_extract(detail_json,'$.notBefore'),0)<=? ORDER BY created_ms LIMIT 1").bind(installationId, now).first<{ id: string; detail: string | null }>();
   if (!manual) return "idle";
   if (!settings.discordChannelId || !await services.discord.ready()) return settings.discordChannelId ? "idle" : (await markEvent(db, manual.id, "reassign.slot.discord_skipped"), "worked");
   if (!await markEvent(db, manual.id, "reassign.slot.discord_sending", "reassign.slot.discord_pending")) return "idle";
@@ -174,7 +190,13 @@ async function discordStep(db: Database, services: JobServices, settings: Settin
   const message = to ? replacementReply([{ choreName: to.choreName, replacement: { name: to.memberName ?? "", discordUserId: discordIds.get(detail.to ?? "") ?? null }, replaces: from?.memberName ?? "an unfilled slot" }], []) : undefined;
   if (!message) { await markEvent(db, manual.id, "reassign.slot.discord_skipped"); return "worked"; }
   try { await sendMessage(services.discord, settings.discordChannelId, message, manual.id.replaceAll("-", "").slice(0, 25), assign?.id ?? undefined); await markEvent(db, manual.id, "reassign.slot.discord_sent"); }
-  catch (error) { await markEvent(db, manual.id, `reassign.slot.discord_${sendOutcome(services.discord, error, now).state === "pending" ? "pending" : "failed"}`); }
+  catch (error) {
+    const outcome = sendOutcome(services.discord, error, now);
+    // A rate limit waits its turn; anything else is not resent.
+    if (outcome.state === "pending") await db.prepare("UPDATE chores_events SET kind='reassign.slot.discord_pending',detail_json=json_set(COALESCE(detail_json,'{}'),'$.notBefore',?) WHERE installation_id=? AND id=?").bind(outcome.next, installationId, manual.id).run();
+    else await markEvent(db, manual.id, `reassign.slot.discord_${outcome.state}`);
+    return outcome.state === "pending" ? "idle" : "worked";
+  }
   return "worked";
 }
 
@@ -216,72 +238,96 @@ function logProperties(schema: Schema, row: LogRow, notionUserId: string | undef
 }
 
 /**
- * Read a day's Chore log rows and adopt any that match a holder still waiting for its row, by title. Run before the first
- * create of a pass and for every uncertain create, so a row Notion made but did not confirm is never made twice.
+ * Read a day's Chore log rows and adopt any that belong to a holder still waiting for its row: same title and same Chore.
+ * Run before the first create of a pass and for every uncertain create, so a row Notion made but did not confirm is never
+ * made twice. Older holders adopt first, so a holder retired while its create was unclear keeps its own row (and gets its
+ * Status update queued) instead of the replacement in the same slot taking it.
  */
 async function reconcile(db: Database, client: ChoresNotion, schema: Schema, date: string, now: number): Promise<void> {
   const page = await client.query("log", 100, undefined, { property: schema.log.properties.date.id, date: { equals: date } });
-  const found = new Map<string, string[]>();
+  const found = new Map<string, { id: string; chores: Set<string> }[]>();
   for (const result of page.results) {
     const name = plainText(pageProperty(result, schema.log.properties.name)?.title);
     const id = canonicalId(result?.id);
-    if (id && !result?.in_trash && !result?.archived) found.set(name, [...(found.get(name) ?? []), id]);
+    const chores = new Set(((pageProperty(result, schema.log.properties.chore)?.relation ?? []) as { id?: string }[]).map((item) => canonicalId(item?.id)).filter((item): item is string => Boolean(item)));
+    if (id && !result?.in_trash && !result?.archived) found.set(name, [...(found.get(name) ?? []), { id, chores }]);
   }
   const [waiting, adopted] = await Promise.all([
-    db.prepare("SELECT id,chore_name AS choreName,slot,notion_state AS notionState FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND notion_page_id IS NULL AND notion_state IN ('pending','uncertain') AND status IN ('assigned','replacement')").bind(installationId, date).all<{ id: string; choreName: string; slot: number; notionState: string }>(),
+    db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,status,notion_state AS notionState FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND notion_page_id IS NULL AND (notion_state IN ('pending','uncertain') AND status IN ('assigned','replacement') OR notion_state='uncertain' AND status='reassigned') ORDER BY created_ms,id")
+      .bind(installationId, date).all<{ id: string; choreId: string; choreName: string; slot: number; status: string; notionState: string }>(),
     db.prepare("SELECT notion_page_id AS pageId FROM chores_assignments WHERE installation_id=? AND run_date=? AND notion_page_id IS NOT NULL").bind(installationId, date).all<{ pageId: string }>(),
   ]);
   const taken = new Set((adopted.results ?? []).map((row) => canonicalId(row.pageId)));
   const statements: Statement[] = [];
   for (const row of waiting.results ?? []) {
-    const match = (found.get(title(row.choreName, row.slot, date)) ?? []).find((id) => !taken.has(id));
-    if (match) { taken.add(match); statements.push(db.prepare("UPDATE chores_assignments SET notion_page_id=?,notion_state='created',updated_ms=? WHERE installation_id=? AND id=?").bind(match, now, installationId, row.id)); }
-    // A complete read that does not have an uncertain row means Notion did not make it: create it again.
-    else if (row.notionState === "uncertain" && !page.next) statements.push(db.prepare("UPDATE chores_assignments SET notion_state='pending',updated_ms=? WHERE installation_id=? AND id=? AND notion_state='uncertain'").bind(now, installationId, row.id));
+    const chore = canonicalId(row.choreId) ?? row.choreId;
+    const match = (found.get(title(row.choreName, row.slot, date)) ?? []).find((item) => !taken.has(item.id) && item.chores.has(chore));
+    const retired = row.status === "reassigned";
+    if (match) {
+      taken.add(match.id);
+      // A retired holder's row still says Assigned: queue its Status update.
+      statements.push(db.prepare("UPDATE chores_assignments SET notion_page_id=?,notion_state=?,updated_ms=? WHERE installation_id=? AND id=?").bind(match.id, retired ? "pending" : "created", now, installationId, row.id));
+    } else if (row.notionState === "uncertain" && !page.next) {
+      // A complete read without it means Notion did not make it: create it again, or, for a retired holder, nothing to do.
+      statements.push(db.prepare("UPDATE chores_assignments SET notion_state=?,updated_ms=? WHERE installation_id=? AND id=? AND notion_state='uncertain'").bind(retired ? "skipped" : "pending", now, installationId, row.id));
+    }
   }
   if (statements.length) await db.batch(statements);
 }
+
+/** An unclear create is read back only after this long, so a row Notion is still making shows up first. */
+const settleMs = minute;
 
 async function notionStep(db: Database, services: JobServices, schema: Schema, connection: ConnectionRow | null, date: string, now: number): Promise<Unit> {
   const since = addDays(date, -deliveryDays);
   const client = new ChoresNotion(services.notion);
   const [planned, uncertain, work] = await Promise.all([
     db.prepare("SELECT run_date AS date,pass FROM chores_runs WHERE installation_id=? AND dry_run=0 AND status='planned' AND run_date>=? ORDER BY run_date,pass").bind(installationId, since).first<{ date: string; pass: string }>(),
-    db.prepare("SELECT run_date AS date FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='uncertain' AND run_date>=? ORDER BY run_date LIMIT 1").bind(installationId, since).first<{ date: string }>(),
+    db.prepare("SELECT run_date AS date,MAX(updated_ms) AS latest FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='uncertain' AND run_date>=? GROUP BY run_date ORDER BY run_date LIMIT 1").bind(installationId, since).first<{ date: string; latest: number }>(),
     db.prepare("SELECT id,run_date AS date,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,notion_page_id AS notionPageId FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='pending' AND run_date>=? AND attempts<5 ORDER BY run_date,CASE status WHEN 'reassigned' THEN 1 ELSE 0 END,chore_name COLLATE NOCASE,slot LIMIT 1").bind(installationId, since).first<LogRow>(),
   ]);
-  try {
-    // A pass's first Notion step reads the day's log, then the pass is delivering.
-    if (planned) {
-      await reconcile(db, client, schema, planned.date, now);
-      await db.prepare("UPDATE chores_runs SET status='delivering',updated_ms=? WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=0 AND status='planned'").bind(now, installationId, planned.date, planned.pass).run();
-      return "worked";
-    }
-    if (uncertain) { await reconcile(db, client, schema, uncertain.date, now); return "worked"; }
-    if (work) {
-      if (work.status === "reassigned") {
-        if (work.notionPageId) await client.updateLogRow(schema, work.notionPageId, { [schema.log.properties.status.id]: statusValue(schema, "Reassigned (not checked in)") });
-        await db.prepare("UPDATE chores_assignments SET notion_state='created',last_error=NULL,updated_ms=? WHERE installation_id=? AND id=?").bind(now, installationId, work.id).run();
-        return "worked";
-      }
-      const accounts = await listNotionPeopleAccounts(db as unknown as D1Database, installationId);
-      const account = (accounts ?? []).find((person) => person.matched && person.memberId === work.memberId)?.notionUserId;
-      // Mark the create before sending: a crash in between leaves it uncertain, resolved by the next reconcile.
-      await db.prepare("UPDATE chores_assignments SET notion_state='uncertain',updated_ms=? WHERE installation_id=? AND id=? AND notion_state='pending'").bind(now, installationId, work.id).run();
-      try {
-        const created = await client.createLogRow(schema, logProperties(schema, work, account));
-        await db.prepare("UPDATE chores_assignments SET notion_page_id=?,notion_state='created',last_error=NULL,updated_ms=? WHERE installation_id=? AND id=?").bind(created.id, now, installationId, work.id).run();
-      } catch (error) {
-        const known = failure(error);
-        // A create Notion surely refused goes back to waiting (or fails after a few tries); an unclear one stays uncertain.
-        if (known && !known.uncertain) await db.prepare("UPDATE chores_assignments SET notion_state='pending',updated_ms=? WHERE installation_id=? AND id=?").bind(now, installationId, work.id).run();
-        await notionError(db, connection, error, now, { id: work.id, create: true });
-      }
-      return "worked";
-    }
-  } catch (error) {
-    await notionError(db, connection, error, now, work ? { id: work.id, create: false } : undefined);
+
+  // Reading a day's log. A failed read charges no row: it is tried again at the next interval.
+  const read = async (day: string) => {
+    try { await reconcile(db, client, schema, day, now); return true; }
+    catch (error) { await notionError(db, connection, error, now); return false; }
+  };
+  // A pass's first Notion step reads the day's log, then the pass is delivering.
+  if (planned) {
+    if (!await read(planned.date)) return "idle";
+    await db.prepare("UPDATE chores_runs SET status='delivering',updated_ms=? WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=0 AND status='planned'").bind(now, installationId, planned.date, planned.pass).run();
     return "worked";
+  }
+  // While any create is unclear, nothing new is created that day: the read decides first.
+  if (uncertain) {
+    if (uncertain.latest > now - settleMs) return "idle";
+    return await read(uncertain.date) ? "worked" : "idle";
+  }
+  if (work) {
+    if (work.status === "reassigned") {
+      try { if (work.notionPageId) await client.updateLogRow(schema, work.notionPageId, { [schema.log.properties.status.id]: statusValue(schema, "Reassigned (not checked in)") }); }
+      catch (error) { await notionError(db, connection, error, now, { id: work.id, create: false }); return "idle"; }
+      await db.prepare("UPDATE chores_assignments SET notion_state='created',last_error=NULL,updated_ms=? WHERE installation_id=? AND id=? AND status='reassigned'").bind(now, installationId, work.id).run();
+      return "worked";
+    }
+    const accounts = await listNotionPeopleAccounts(db as unknown as D1Database, installationId);
+    const account = (accounts ?? []).find((person) => person.matched && person.memberId === work.memberId)?.notionUserId;
+    // Mark the create before sending: a crash in between leaves it uncertain, resolved by the next read of the day's log.
+    // A row retired since it was picked here (now Reassigned or skipped) is left alone.
+    const marked = await db.prepare("UPDATE chores_assignments SET notion_state='uncertain',updated_ms=? WHERE installation_id=? AND id=? AND notion_state='pending' AND status IN ('assigned','replacement')").bind(now, installationId, work.id).run();
+    if (marked.meta?.changes !== 1) return "worked";
+    try {
+      const created = await client.createLogRow(schema, logProperties(schema, work, account));
+      // Retired while the create was in flight: the new row still says Assigned, so queue its Status update.
+      await db.prepare("UPDATE chores_assignments SET notion_page_id=?,notion_state=CASE WHEN status='reassigned' THEN 'pending' ELSE 'created' END,last_error=NULL,updated_ms=? WHERE installation_id=? AND id=?").bind(created.id, Date.now(), installationId, work.id).run();
+      return "worked";
+    } catch (error) {
+      const known = failure(error);
+      // A create Notion surely refused goes back to waiting (or fails after a few tries); an unclear one stays uncertain.
+      if (known && !known.uncertain) await db.prepare("UPDATE chores_assignments SET notion_state=CASE WHEN status='reassigned' THEN 'skipped' ELSE 'pending' END,updated_ms=? WHERE installation_id=? AND id=?").bind(now, installationId, work.id).run();
+      await notionError(db, connection, error, now, { id: work.id, create: true });
+      return "idle";
+    }
   }
   // Nothing left to write: passes that were delivering are done.
   const finished = await db.prepare("UPDATE chores_runs SET status='done',updated_ms=? WHERE installation_id=? AND dry_run=0 AND status='delivering' AND NOT EXISTS (SELECT 1 FROM chores_assignments a WHERE a.installation_id=chores_runs.installation_id AND a.run_date=chores_runs.run_date AND a.dry_run=0 AND a.notion_state IN ('pending','uncertain'))").bind(now, installationId).run();
@@ -290,10 +336,10 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
 
 // ---------------------------------------------------------------- Catalogue and Done copies
 
-type SyncRow = { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; watermark: string | null; data: string | null };
+type SyncRow = { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; finishedMs: number | null; watermark: string | null; data: string | null };
 
 const readSync = (db: Database, stream: "catalog" | "done") =>
-  db.prepare("SELECT phase,cursor,next_due_ms AS nextDueMs,started_ms AS startedMs,watermark,data_json AS data FROM chores_sync WHERE installation_id=? AND stream=?").bind(installationId, stream).first<SyncRow>();
+  db.prepare("SELECT phase,cursor,next_due_ms AS nextDueMs,started_ms AS startedMs,finished_ms AS finishedMs,watermark,data_json AS data FROM chores_sync WHERE installation_id=? AND stream=?").bind(installationId, stream).first<SyncRow>();
 
 const saveSync = (db: Database, stream: "catalog" | "done", values: { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; watermark?: string | null; data?: string | null; finished?: number }) =>
   db.prepare(`INSERT INTO chores_sync(installation_id,stream,phase,cursor,next_due_ms,started_ms,watermark,data_json,finished_ms) VALUES (?,?,?,?,?,?,?,?,?)
@@ -336,7 +382,12 @@ async function catalogStep(db: Database, services: JobServices, schema: Schema, 
     await db.batch(statements);
   } catch (error) {
     await notionError(db, connection, error, now);
-    await db.prepare("UPDATE chores_sync SET next_due_ms=?,last_error=? WHERE installation_id=? AND stream='catalog'").bind(now + 15 * minute, failure(error)?.code ?? "error", installationId).run();
+    // A failed sweep counts as tried, so a due pass goes ahead with the copy it has; the sweep starts over in 15 minutes.
+    await db.batch([
+      saveSync(db, "catalog", { phase: "idle", cursor: null, nextDueMs: now + 15 * minute, startedMs: null, finished: now }),
+      db.prepare("UPDATE chores_sync SET last_error=? WHERE installation_id=? AND stream='catalog'").bind(failure(error)?.code ?? "error", installationId),
+    ]);
+    return "idle";
   }
   return "worked";
 }
@@ -369,6 +420,7 @@ async function doneStep(db: Database, services: JobServices, schema: Schema, con
   } catch (error) {
     await notionError(db, connection, error, now);
     await saveSync(db, "done", { phase: "idle", cursor: null, nextDueMs: now + doneEvery, startedMs: null }).run();
+    return "idle";
   }
   return "worked";
 }

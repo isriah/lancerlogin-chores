@@ -21,6 +21,8 @@ export type Day = {
   readonly expected: ReadonlySet<string>;
   /** Checked in at one of the day's required meetings and not checked out. */
   readonly present: ReadonlySet<string>;
+  /** False when Attendance answered no presence at all: then nobody may be treated as absent. */
+  readonly presenceKnown: boolean;
   readonly eligible: readonly Candidate[];
   readonly chores: readonly CatalogChore[];
   readonly seasonStart: string | null;
@@ -69,7 +71,7 @@ export async function loadDay(db: Database, now: number, date?: string): Promise
   const presentIds = new Set((present ?? []).filter((row) => !row.checkedOut).map((row) => row.memberId));
   return {
     date: day, zone, settings, meetings: meetings?.map(({ id, title, startsAt, endsAt }) => ({ id, title, startsAt, endsAt })),
-    roster: members, expected: expectedIds, present: presentIds, eligible, chores, seasonStart: starts,
+    roster: members, expected: expectedIds, present: presentIds, presenceKnown: present !== undefined, eligible, chores, seasonStart: starts,
   };
 }
 
@@ -145,17 +147,35 @@ const holdings = (rows: readonly HoldingRow[]): LiveHolding[] => rows.map((row) 
  * Take a holder off a slot. With a Chore log row it is marked for a Status update ("Reassigned (not checked in)"); without
  * one nothing is sent to Notion. An unfilled row has no Notion row and is simply removed.
  */
-const retire = (db: Database, row: HoldingRow, now: number): Statement => row.status === "unfilled"
-  ? db.prepare("DELETE FROM chores_assignments WHERE installation_id=? AND id=? AND status='unfilled'").bind(installationId, row.id)
-  : db.prepare("UPDATE chores_assignments SET status='reassigned',notion_state=CASE WHEN notion_page_id IS NOT NULL THEN 'pending' ELSE 'skipped' END,updated_ms=? WHERE installation_id=? AND id=? AND status=?")
-    .bind(now, installationId, row.id, row.status);
+const retire = (db: Database, row: HoldingRow, now: number, taker?: Taker): Statement => {
+  const guard = taker ? ` AND ${memberFree}` : "";
+  const values = taker ? [installationId, taker.date, taker.dryRun ? 1 : 0, taker.memberId] : [];
+  return row.status === "unfilled"
+    ? db.prepare(`DELETE FROM chores_assignments WHERE installation_id=? AND id=? AND status='unfilled'${guard}`).bind(installationId, row.id, ...values)
+    // A create still in flight (uncertain) stays uncertain: the job's read of the day's log finds its row and then queues the
+    // Status update, so the replacement never adopts it.
+    : db.prepare(`UPDATE chores_assignments SET status='reassigned',notion_state=CASE WHEN notion_page_id IS NOT NULL THEN 'pending' WHEN notion_state='uncertain' THEN 'uncertain' ELSE 'skipped' END,updated_ms=? WHERE installation_id=? AND id=? AND status=?${guard}`)
+      .bind(now, installationId, row.id, row.status, ...values);
+};
+
+/** The member taking a slot. Their having no live chore today is checked inside the batch, so two moves at once can't give one member two chores. */
+type Taker = { readonly memberId: string; readonly date: string; readonly dryRun: boolean };
+const memberFree = "NOT EXISTS (SELECT 1 FROM chores_assignments h WHERE h.installation_id=? AND h.run_date=? AND h.dry_run=? AND h.member_id=? AND h.status IN ('assigned','replacement'))";
+
+/** A replacement row, inserted only while its member holds no live chore today and its slot is free. */
+const insertTaker = (db: Database, id: string, values: { date: string; dryRun: boolean; choreId: string; choreName: string; slot: number; memberId: string; memberName: string; now: number }) =>
+  db.prepare(`INSERT INTO chores_assignments(installation_id,id,run_date,dry_run,chore_page_id,chore_name,slot,member_id,member_name,status,notion_state,created_ms,updated_ms)
+    SELECT ?,?,?,?,?,?,?,?,?,'replacement',?,?,? WHERE ${memberFree} AND NOT EXISTS (SELECT 1 FROM chores_assignments s WHERE s.installation_id=? AND s.run_date=? AND s.dry_run=? AND s.chore_page_id=? AND s.slot=? AND s.status IN ('assigned','replacement','unfilled'))`)
+    .bind(installationId, id, values.date, values.dryRun ? 1 : 0, values.choreId, values.choreName, values.slot, values.memberId, values.memberName, values.dryRun ? "skipped" : "pending", values.now, values.now,
+      installationId, values.date, values.dryRun ? 1 : 0, values.memberId,
+      installationId, values.date, values.dryRun ? 1 : 0, values.choreId, values.slot);
 
 /** The replacement pass for `day`: holders not checked in now are replaced from members who are. */
 export async function replacementPass(db: Database, day: Day, trigger: "schedule" | "manual", actor: string | null, now: number): Promise<PassResult> {
   const dryRun = day.settings.dryRun;
   if (!await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "not_assigned" };
   if (await runExists(db, day.date, "reassign", dryRun)) return { ok: false, code: "already_run" };
-  if (!day.meetings) return { ok: false, code: "attendance_unavailable" };
+  if (!day.meetings || !day.presenceKnown) return { ok: false, code: "attendance_unavailable" };
   const [rows, days] = await Promise.all([liveHoldings(db, day.date, dryRun), daysAssigned(db, day)]);
   const seed = crypto.randomUUID();
   const plan = planReplacement({ holdings: holdings(rows), present: day.present, eligible: day.eligible, assignedDays: days, seed });
@@ -166,9 +186,11 @@ export async function replacementPass(db: Database, day: Day, trigger: "schedule
     const row = byId.get(item.assignmentId)!;
     if (item.outcome === "kept" || row.status === "unfilled" || row.memberId === null) continue;
     changed++;
-    statements.push(retire(db, row, now));
-    if (item.replacement) statements.push(insertAssignment(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, status: "replacement", now }));
-    else { shortfall++; statements.push(insertAssignment(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: null, memberName: null, status: "unfilled", now })); }
+    // A replacement someone hand-assigned elsewhere meanwhile leaves this holder in place rather than give them two chores.
+    if (item.replacement) {
+      const taker = { memberId: item.replacement.memberId, date: day.date, dryRun };
+      statements.push(retire(db, row, now, taker), insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, now }));
+    } else { shortfall++; statements.push(retire(db, row, now), insertAssignment(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: null, memberName: null, status: "unfilled", now })); }
   }
   statements.unshift(insertRun(db, { date: day.date, pass: "reassign", dryRun, status: dryRun ? "done" : "planned", trigger, actor, seed, presence: [...day.present].sort(), shortfall, discord: changed && posts(day.settings) ? "pending" : "none", now }));
   statements.push(event(db, "pass.reassign", now, { actor: actor ?? undefined, detail: { date: day.date, dryRun, trigger, changed, shortfall } }));
@@ -193,19 +215,26 @@ export type ReassignResult = { readonly ok: true } | { readonly ok: false; reado
 
 /** Hand one of today's slots to a chosen member. Refused when the slot or the member's availability changed. */
 export async function reassignSlot(db: Database, day: Day, input: { assignmentId: string; expectedMemberId: string | null; memberId: string }, actor: string, now: number): Promise<ReassignResult> {
+  if (!day.presenceKnown) return { ok: false, code: "stale", reason: "Attendance is unavailable, so Chores can't see who is checked in." };
   const found = await slotOptions(db, day, input.assignmentId);
   if (!found) return { ok: false, code: "not_found", reason: "This chore is no longer on today's list." };
   if (found.row.memberId !== input.expectedMemberId) return { ok: false, code: "stale", reason: "Someone else changed this chore." };
   const choice = found.options.find((option) => option.memberId === input.memberId);
   if (!choice) return { ok: false, code: "stale", reason: "That member is no longer available: they checked out or took another chore." };
   const dryRun = day.settings.dryRun;
+  const id = crypto.randomUUID();
+  const taker = { memberId: choice.memberId, date: day.date, dryRun };
+  const detail = JSON.stringify({ date: day.date, dryRun, slot: found.row.slot, chore: found.row.choreId, from: found.row.memberId, to: choice.memberId });
   const statements = [
-    retire(db, found.row, now),
-    insertAssignment(db, { date: day.date, dryRun, choreId: found.row.choreId, choreName: found.row.choreName, slot: found.row.slot, memberId: choice.memberId, memberName: choice.name, status: "replacement", now }),
-    // Discord gets a reply naming the change; the job sends it. IDs only in the event.
-    event(db, posts(day.settings) ? "reassign.slot.discord_pending" : "reassign.slot", now, { actor, detail: { date: day.date, dryRun, slot: found.row.slot, chore: found.row.choreId, from: found.row.memberId, to: choice.memberId } }),
+    retire(db, found.row, now, taker),
+    insertTaker(db, id, { date: day.date, dryRun, choreId: found.row.choreId, choreName: found.row.choreName, slot: found.row.slot, memberId: choice.memberId, memberName: choice.name, now }),
+    // Discord gets a reply naming the change; the job sends it. IDs only in the event, written only if the move happened.
+    db.prepare("INSERT INTO chores_events(installation_id,id,kind,actor_user_id,detail_json,created_ms) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND id=?)")
+      .bind(installationId, crypto.randomUUID(), posts(day.settings) ? "reassign.slot.discord_pending" : "reassign.slot", actor, detail, now, installationId, id),
   ];
-  try { await db.batch(statements); }
+  let results: { meta?: { changes?: number } }[];
+  try { results = await db.batch(statements); }
   catch { return { ok: false, code: "stale", reason: "Someone else changed this chore." }; }
+  if (results[1]?.meta?.changes !== 1) return { ok: false, code: "stale", reason: "That member is no longer available: they took another chore, or someone else changed this chore." };
   return { ok: true };
 }

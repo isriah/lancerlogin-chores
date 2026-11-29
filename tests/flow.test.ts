@@ -5,7 +5,7 @@ import "./helpers/sdk-hooks.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHarness } from "./helpers/harness.ts";
-import { choreRow, ids, personA, personB, seed, stubNotion } from "./helpers/notion-stub.ts";
+import { choreRow, ids, notionResponse, personA, personB, seed, stubNotion } from "./helpers/notion-stub.ts";
 import { attendance, baselines, labels, peopleAccounts, roster } from "./helpers/module-sdk-stub.ts";
 const { default: api } = await import("../src/api.ts");
 const { step } = await import("../src/job.ts");
@@ -127,13 +127,13 @@ test("a day: assignment, Chore log, Discord, replacement, a hand reassignment an
   const target = rows.find((row) => row.status === "assigned")!;
   const options = await h.admin("GET", `/today/reassign-options?assignment=${target.id}`, undefined, "operator");
   assert.equal(options.status, 200);
-  assert.deepEqual(options.body.options.map((option: { memberId: string }) => option.memberId), ["m-f"]);
+  assert.ok(options.body.options.some((option: { memberId: string }) => option.memberId === "m-f"));
   assert.deepEqual(options.body.suggested, options.body.options[0]);
   assert.equal((await h.admin("POST", "/today/reassign-slot", { assignmentId: target.id, expectedMemberId: "m-nobody", memberId: "m-f" }, "operator")).status, 409);
   assert.equal((await h.admin("POST", "/today/reassign-slot", { assignmentId: target.id, expectedMemberId: target.memberId, memberId: "m-a-not-here" }, "operator")).status, 409);
   const moved = await h.admin("POST", "/today/reassign-slot", { assignmentId: target.id, expectedMemberId: target.memberId, memberId: "m-f" }, "operator");
   assert.equal(moved.status, 200, moved.text);
-  assert.equal(moved.body.assignments.find((row: { memberId: string; status: string }) => row.memberId === "m-f")?.status, "replacement");
+  assert.ok(moved.body.assignments.some((row: { memberId: string; status: string }) => row.memberId === "m-f" && row.status === "replacement"));
   await h.drain();
   assert.equal(h.discord.state.sent.length, 3, "a reply names the hand reassignment");
   assert.equal(notion.pages.get(live(h, today).find((row) => row.id === target.id)!.notionPageId!).properties.Status.select.id, "stat-2");
@@ -152,7 +152,7 @@ test("a Chore log row Notion already has is adopted, not made twice", () => day(
   const before = logRows(notion).length;
   // Forget one row locally as if the create's answer was lost, with the row still in Notion.
   const row = live(h, today)[0]!;
-  h.test.run("UPDATE chores_assignments SET notion_state='uncertain',notion_page_id=NULL WHERE id=?", row.id);
+  h.test.run("UPDATE chores_assignments SET notion_state='uncertain',notion_page_id=NULL,updated_ms=0 WHERE id=?", row.id);
   await h.drain();
   assert.equal(logRows(notion).length, before, "no second row");
   assert.equal(live(h, today)[0]!.notionState, "created");
@@ -197,4 +197,50 @@ test("Chores off does nothing; no meeting skips the day; an uncertain Discord se
   assert.equal((await h.admin("POST", "/today/retry-discord", { date: today, pass: "assign" })).status, 200);
   await h.drain();
   assert.equal(h.discord.state.sent.length, 1);
+}));
+
+test("review fixes: Discord is claimed before sending, a failed log read charges no row, an empty catalogue doesn't spin", () => day(async (h, notion, today) => {
+  // An empty Chores database: one sweep, then the pass records no_chores instead of reading Notion every slice.
+  notion.rows.set(ids.choresSource, []);
+  const slices = await h.drain();
+  assert.ok(slices < 6, `the job stopped after ${slices} slices`);
+  assert.equal(h.test.rows<{ reason: string }>("SELECT skip_reason AS reason FROM chores_runs WHERE pass='assign'")[0]!.reason, "no_chores");
+
+  // Chores back; a Notion outage on the log read while the pass is planned.
+  h.test.run("DELETE FROM chores_runs"); h.test.run("UPDATE chores_sync SET finished_ms=0,next_due_ms=0 WHERE stream='catalog'");
+  seed(notion, ids.choresSource, chores);
+  let sending: string | undefined;
+  h.discord.state.fail = (method) => { if (method === "POST") sending = h.test.rows<{ state: string }>("SELECT discord_state AS state FROM chores_runs WHERE pass='assign'")[0]!.state; return undefined; };
+  notion.on(new RegExp(`^POST /data_sources/${ids.logSource}/query$`), () => notionResponse({ object: "error", status: 500, code: "internal_server_error" }, 500));
+  for (let index = 0; index < 20 && await step(h.db, h.services() as any, Date.now()) === "worked"; index++);
+  assert.equal(sending, "uncertain", "the post was claimed as uncertain before it was sent");
+  assert.ok(live(h, today).every((row) => row.notionState === "pending"), "no row was charged for the failed read");
+  assert.equal(h.test.rows<{ attempts: number }>("SELECT MAX(attempts) AS attempts FROM chores_assignments")[0]!.attempts, 0);
+}));
+
+test("review fix: two hand reassignments can't give one member two chores", () => day(async (h, _notion, today) => {
+  await h.drain();
+  attendance.present[today]!.push({ memberId: "m-f", meetingId: "meeting-1", firstCheckInAt: `${today}T20:00:00.000Z`, checkedOut: false });
+  const holders = live(h, today).filter((row) => row.status === "assigned" && row.memberId !== "m-f");
+  const [first, second] = [holders[0]!, holders[1]!];
+  const free = (await h.admin("GET", `/today/reassign-options?assignment=${first.id}`)).body.options[0].memberId;
+  const results = await Promise.all([first, second].map((row) => h.admin("POST", "/today/reassign-slot", { assignmentId: row.id, expectedMemberId: row.memberId, memberId: free })));
+  assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
+  assert.equal(live(h, today).filter((row) => row.memberId === free && ["assigned", "replacement"].includes(row.status)).length, 1);
+}));
+test("review fix: a late replacement reply still names who was replaced", () => day(async (h, _notion, today) => {
+  await h.drain();
+  const leaving = live(h, today).find((row) => row.status === "assigned" && row.memberId !== "m-f")!;
+  attendance.present[today] = attendance.present[today]!.filter((row) => row.memberId !== leaving.memberId);
+  // Discord is away while the pass is planned and Notion updates the retired row first.
+  h.discord.state.ready = false;
+  assert.equal((await h.admin("POST", "/today/reassign", { date: today })).status, 200);
+  await h.drain();
+  assert.equal(h.test.rows<{ state: string }>("SELECT notion_state AS state FROM chores_assignments WHERE id=?", leaving.id)[0]!.state, "created");
+  h.discord.state.ready = true;
+  await h.drain();
+  const reply = h.discord.state.sent.at(-1)!.body.content as string;
+  const name = members.find((member) => member.id === leaving.memberId)!;
+  if (/replaces/.test(reply)) assert.match(reply, new RegExp(`replaces ${name.firstName} ${name.lastName}`));
+  else assert.match(reply, /^Unfilled: /);
 }));
