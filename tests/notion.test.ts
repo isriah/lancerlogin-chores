@@ -94,3 +94,15 @@ test("Core's failures become plugin codes with fixed messages; a paused delivery
   assert.equal(notionFailure(service, new CoreHttpError(409, "Outbound delivery is paused"))?.code, "delivery_paused");
   assert.equal(notionFailure(service, new Error("unrelated")), undefined);
 });
+
+test("on upgrade, a column renamed since Chores last verified stays matched through the IDs Chores recorded", () => withNotion(async (notion) => {
+  const before = await bound().client.readSchema();
+  const log = notion.sources.get(ids.logSource);
+  log.properties.Assignee = log.properties.Person; delete log.properties.Person;
+  await assert.rejects(bound().client.readSchema(), (error: AppError) => error.code === "schema", "by exact name alone, the renamed column is unmatched");
+  const read = await bound().client.readSchema(before);
+  assert.equal(read.log.properties.person.id, "pe%3Ars");
+  // Another database's recorded IDs are never offered.
+  const moved = { ...before, log: { ...before.log, dataSourceId: ids.otherSource } };
+  await assert.rejects(bound().client.readSchema(moved), (error: AppError) => error.code === "schema");
+}));

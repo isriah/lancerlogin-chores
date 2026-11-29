@@ -157,7 +157,7 @@ async function verify(context: AdminRouteContext, db: Database, actor: string, n
   const blocked = connectionProblem(row, core);
   if (blocked && coreMessages[blocked]) return refuse(409, blocked, coreMessages[blocked]!);
   try {
-    const schema = await new ChoresNotion(context.services.notion).readSchema();
+    const schema = await new ChoresNotion(context.services.notion).readSchema(parseSchema(row));
     await db.batch(connectionStatements(db, schema, actor, now));
   } catch (error) {
     const field = (error as { field?: string }).field;

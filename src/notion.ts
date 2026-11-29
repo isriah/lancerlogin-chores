@@ -100,6 +100,21 @@ export function sourceSchema<Field extends string>(binding: BindingId, fields: r
   return { databaseId, dataSourceId: String(check.source.id), ...named(name), properties };
 }
 
+/**
+ * The property and option IDs Chores verified before Core matched columns (stored in `chores_notion`), for Core's first
+ * check of the same database, so a column renamed since then stays matched on upgrade. Nothing for another database.
+ */
+export function knownColumns(binding: BindingId, previous: Schema | undefined, dataSourceId: string) {
+  const source = previous?.[binding] as SourceSchema<string> | undefined;
+  if (!source || (canonicalId(source.dataSourceId) ?? source.dataSourceId) !== (canonicalId(dataSourceId) ?? dataSourceId)) return undefined;
+  const columns = declaredColumns(binding);
+  return Object.fromEntries(Object.entries(source.properties).map(([field, mapping]) => {
+    const declared = columns.find((column) => column.id === field)?.options;
+    const options = declared && Object.fromEntries(declared.flatMap((option) => { const found = mapping.options?.find((item) => item.name === option.label); return found ? [[option.id, found.id]] : []; }));
+    return [field, { propertyId: mapping.id, ...(options ? { options } : {}) }];
+  }));
+}
+
 /** The Status option to write, by its existing ID. A name that is not already an option is refused, never created. */
 export function statusValue(schema: Schema, status: string): Json {
   const option = schema.log.properties.status.options?.find((item) => item.name === status);
@@ -199,12 +214,12 @@ export class ChoresNotion {
    * Both databases' layouts from Core's column checks: two requests. Each failure names its binding, so the page can point
    * at the right table. An unbound binding is refused before its request.
    */
-  async readSchema(): Promise<Schema> {
+  async readSchema(previous?: Schema): Promise<Schema> {
     const read = async <Field extends string>(binding: BindingId, fields: readonly Field[]) => {
       try {
         const bound = await this.#call(0, () => this.#notion.binding(binding));
         if (!bound) throw new AppError(`Choose the ${bindingLabel(binding)} database first.`, "notion_unbound");
-        const check = await this.#call(1, () => this.#notion.columns(binding));
+        const check = await this.#call(1, () => this.#notion.columns(binding, { known: knownColumns(binding, previous, bound.dataSourceId) }));
         return sourceSchema(binding, fields, check, bound.databaseId, bound.name);
       } catch (error) { if (error instanceof AppError) (error as AppError & { field?: string }).field = binding; throw error; }
     };

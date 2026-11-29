@@ -130,7 +130,7 @@ export function createCoreNotion() {
        * Core's column check (SDK 1.12.0), simplified: the saved matches by property and option ID, else exact names; each
        * problem on one column or option. Core's own messages differ; the codes are Core's.
        */
-      async columns(id: string) {
+      async columns(id: string, input: { known?: Record<string, { propertyId: string; options?: Record<string, string> }> } = {}) {
         const columns = declared.bindings.find((item) => item.id === id)?.columns;
         if (!columns) throw refusal("notion_not_declared", 403);
         const row = bound(id, "retrieve");
@@ -139,7 +139,8 @@ export function createCoreNotion() {
         const saved = state.matches.get(id);
         const matches: Record<string, unknown> = {}; const problems: { column: string; option?: string; code: string }[] = [];
         for (const column of columns) {
-          const want = saved?.[column.id];
+          const known = !saved ? input.known?.[column.id] : undefined;
+          const want = saved?.[column.id] ?? (known && properties.some((item) => item.id === known.propertyId) ? { propertyId: known.propertyId, options: known.options && Object.fromEntries(Object.entries(known.options).map(([key, optionId]) => [key, { id: optionId, name: "" }])) } : undefined);
           const property = want ? properties.find((item) => item.id === want.propertyId) : properties.find((item) => item.name === column.label && column.types.includes(item.type));
           if (!property) { if (want) problems.push({ column: column.id, code: "missing" }); else if (column.required) problems.push({ column: column.id, code: "unmatched" }); continue; }
           if (!column.types.includes(property.type)) { problems.push({ column: column.id, code: "type" }); continue; }
