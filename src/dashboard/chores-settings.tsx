@@ -23,7 +23,8 @@ function SettingsCard({ settings, onSaved }: { settings: Settings; onSaved: (set
   }
   return <section className="ui-card ch-stack" aria-labelledby={`${ids}title`}>
     <div className="ch-card-heading"><h2 id={`${ids}title`}>Chores</h2><Pill label={settings.enabled ? settings.dryRun ? "On, dry-run" : "On" : "Off"} tone={settings.enabled ? settings.dryRun ? "warning" : "success" : "neutral"} /></div>
-    <label className="ch-choice"><input type="checkbox" role="switch" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /> Chores is on</label>
+    {/* The label says what is saved; a change that waits for Save settings is named after it. */}
+    <label className="ch-choice"><input type="checkbox" role="switch" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /><span>Chores is {settings.enabled ? "on" : "off"}{draft.enabled !== settings.enabled && <span className="ch-pending"> · Turns {draft.enabled ? "on" : "off"} when you save</span>}</span></label>
     <label className="ch-choice"><input type="checkbox" checked={draft.dryRun} onChange={(event) => setDraft({ ...draft, dryRun: event.target.checked })} /> Dry-run: read Notion and count what would change, but write nothing</label>
     {notice && <Notice notice={{ tone: notice.tone, content: notice.text }} focusKey={notice} />}
     <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void save()}>{busy ? "Saving..." : "Save settings"}</button></div>
