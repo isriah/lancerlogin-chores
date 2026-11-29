@@ -25,6 +25,12 @@ export function localDate(ms: number, zone: string): string {
   return `${year}-${pad(month)}-${pad(day)}`;
 }
 
+/** HH:MM in the zone, for comparing with the assignment and replacement times. */
+export function localTime(ms: number, zone: string): string {
+  const { hour, minute } = parts(ms, zone);
+  return `${pad(hour)}:${pad(minute)}`;
+}
+
 /** The zone's offset from UTC at an instant, in milliseconds. */
 function offset(ms: number, zone: string): number {
   const p = parts(ms, zone);

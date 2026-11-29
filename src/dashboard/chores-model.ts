@@ -15,10 +15,13 @@ export type SetupStatus = {
 };
 export type PeopleAccount = { readonly name: string; readonly notionUserId: string; readonly memberId: string };
 
-/** The bindings in the order an Admin chooses them, with what each database must hold. */
-export const bindingGuide: readonly { readonly id: BindingId; readonly label: string; readonly layout: readonly (readonly [string, string])[] }[] = [
-  { id: "chores", label: "Chores database", layout: [["Name", "title"], ["Area", "select"], ["Active", "checkbox"], ["People needed", "number"], ["Days", "multi-select"], ["Notes", "rich text"]] },
-  { id: "log", label: "Chore log database", layout: [["Name", "title"], ["Date", "date"], ["Chore", "relation to the Chores database"], ["Person", "people"], ["Status", "select with Assigned, Replacement and Reassigned (not checked in)"], ["Done", "checkbox, ticked by members"], ["Assigned by", "rich text"]] },
+/**
+ * The bindings in the order an Admin chooses them. What each database must hold is declared in the manifest, and Core's
+ * picker shows it as the column-matching table.
+ */
+export const bindingGuide: readonly { readonly id: BindingId; readonly label: string }[] = [
+  { id: "chores", label: "Chores database" },
+  { id: "log", label: "Chore log database" },
 ];
 
 /** Notion's capabilities, in Notion's words, that Core's connection needs for Chores. */

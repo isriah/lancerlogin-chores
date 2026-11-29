@@ -1,47 +1,150 @@
-// /admin/chores: settings (Admin only). Core refuses these routes until setup is complete. Settings saves carry the
-// revision the page read, so a stale page cannot overwrite a newer save.
+// /admin/chores: settings, labels and Discord channels (Admin only), and Today's chores (Admin or Operator, in today.ts).
+// Core refuses these routes until setup is complete. Settings saves carry the revision the page read, so a stale page cannot
+// overwrite a newer save; each settings card sends only its own fields.
+import { listLabels, reportingStartDate, type D1Database } from "@lancerlogin/module-sdk/api";
 import { requireAdmin, type AdminRouteContext } from "./connection.ts";
-import { audit, installationId, json, object, refuse, type Database } from "./http.ts";
+import { channelInfo, listChannels, validChannelId } from "./discord.ts";
+import { audit, installationId, json, object, refuse, type Database, type Statement } from "./http.ts";
+import { timeZone } from "./time.ts";
+import { todayRoute } from "./today.ts";
 
-export type Settings = { readonly enabled: boolean; readonly dryRun: boolean; readonly revision: number };
+export type Period = "week" | "day";
+export type Settings = {
+  readonly enabled: boolean; readonly dryRun: boolean; readonly revision: number;
+  readonly assignTime: string; readonly reassignTime: string; readonly period: Period;
+  readonly discordChannelId: string | null;
+  readonly excludedLabelIds: readonly string[]; readonly teamLabelIds: readonly string[];
+};
+export type SettingsView = Settings & { readonly reportingStartDate: string | null; readonly timeZone: string };
 
 export const defaultSettingsSql = "INSERT OR IGNORE INTO chores_settings(installation_id,updated_ms) VALUES (?,?)";
+const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+const labelLimit = 100;
 
+type SettingsRow = { enabled: number; dryRun: number; revision: number; assignTime: string; reassignTime: string; period: string; channel: string | null };
+
+/** The saved settings and label rules, creating the default row on first read. */
 export async function readSettings(db: Database, now: number): Promise<Settings> {
   await db.prepare(defaultSettingsSql).bind(installationId, now).run();
-  const row = await db.prepare("SELECT enabled,dry_run AS dryRun,revision FROM chores_settings WHERE installation_id=?").bind(installationId).first<{ enabled: number; dryRun: number; revision: number }>();
-  return { enabled: row?.enabled === 1, dryRun: row?.dryRun !== 0, revision: Number(row?.revision ?? 0) };
+  const [row, rules] = await Promise.all([
+    db.prepare("SELECT enabled,dry_run AS dryRun,revision,assign_time AS assignTime,reassign_time AS reassignTime,period,discord_channel_id AS channel FROM chores_settings WHERE installation_id=?").bind(installationId).first<SettingsRow>(),
+    db.prepare("SELECT label_id AS labelId,role FROM chores_label_rules WHERE installation_id=? ORDER BY label_id").bind(installationId).all<{ labelId: string; role: string }>(),
+  ]);
+  const ruleRows = rules.results ?? [];
+  return {
+    enabled: row?.enabled === 1, dryRun: row?.dryRun !== 0, revision: Number(row?.revision ?? 0),
+    assignTime: row?.assignTime ?? "15:00", reassignTime: row?.reassignTime ?? "15:30", period: row?.period === "day" ? "day" : "week",
+    discordChannelId: row?.channel ?? null,
+    excludedLabelIds: ruleRows.filter((rule) => rule.role === "excluded").map((rule) => rule.labelId),
+    teamLabelIds: ruleRows.filter((rule) => rule.role === "team").map((rule) => rule.labelId),
+  };
 }
 
-/** PUT /settings: { revision, enabled?, dryRun? }. */
-async function saveSettings(context: AdminRouteContext, db: Database, actor: string, now: number) {
-  const input = object(await context.json(1024));
-  const allowed = ["revision", "enabled", "dryRun"];
+/** Settings with what the page shows beside them: Attendance's reporting start date and the time zone. */
+export async function settingsView(db: Database, now: number): Promise<SettingsView> {
+  const [settings, zone, starts] = await Promise.all([readSettings(db, now), timeZone(db), seasonStart(db)]);
+  return { ...settings, reportingStartDate: starts, timeZone: zone };
+}
+
+/** Attendance's reporting start date: where "this season" starts for fair picking and the Chores reports. */
+export async function seasonStart(db: Database): Promise<string | null> {
+  try { return await reportingStartDate(db as unknown as D1Database, installationId, "attendance"); } catch { return null; }
+}
+
+const labelList = (value: unknown, field: string): string[] | Response => {
+  if (!Array.isArray(value) || value.length > labelLimit || value.some((item) => typeof item !== "string" || !item || item.length > 64)) return refuse(400, "validation", "Send label IDs as a list.", { field });
+  if (new Set(value).size !== value.length) return refuse(400, "validation", "A label is listed twice.", { field });
+  return value as string[];
+};
+
+/** PUT /settings: { revision, ...any of the settings fields }. */
+async function saveSettings(context: AdminRouteContext, db: Database, actor: string, now: number): Promise<Response> {
+  const input = object(await context.json(8192));
+  const allowed = ["revision", "enabled", "dryRun", "assignTime", "reassignTime", "period", "discordChannelId", "excludedLabelIds", "teamLabelIds"];
   if (Object.keys(input).some((key) => !allowed.includes(key))) return refuse(400, "validation", "Send the settings fields only.");
   if (!Number.isSafeInteger(input.revision)) return refuse(400, "validation", "Reload the page and try again.");
   for (const key of ["enabled", "dryRun"]) if (key in input && typeof input[key] !== "boolean") return refuse(400, "validation", `Send ${key} as true or false.`, { field: key });
+  for (const key of ["assignTime", "reassignTime"]) if (key in input && (typeof input[key] !== "string" || !timePattern.test(input[key] as string))) return refuse(400, "validation", "Enter a time such as 3:00 PM.", { field: key });
+  if ("period" in input && input.period !== "week" && input.period !== "day") return refuse(400, "validation", "Choose a crew period.", { field: "period" });
+  if ("discordChannelId" in input && input.discordChannelId !== null && !validChannelId(input.discordChannelId)) return refuse(400, "validation", "Choose a Discord channel.", { field: "discordChannelId" });
   const current = await readSettings(db, now);
+  if (input.revision !== current.revision) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");
   const next = {
     enabled: typeof input.enabled === "boolean" ? input.enabled : current.enabled,
     dryRun: typeof input.dryRun === "boolean" ? input.dryRun : current.dryRun,
+    assignTime: typeof input.assignTime === "string" ? input.assignTime : current.assignTime,
+    reassignTime: typeof input.reassignTime === "string" ? input.reassignTime : current.reassignTime,
+    period: (input.period ?? current.period) as Period,
+    discordChannelId: "discordChannelId" in input ? input.discordChannelId as string | null : current.discordChannelId,
   };
-  const result = await db.prepare("UPDATE chores_settings SET enabled=?,dry_run=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
-    .bind(next.enabled ? 1 : 0, next.dryRun ? 1 : 0, now, installationId, input.revision).run();
-  if (result.meta?.changes !== 1) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");
+  if (next.reassignTime <= next.assignTime) return refuse(400, "validation", "The replacement time must be later than the assignment time.", { field: "reassignTime" });
+
+  // Label rules: a label in one list only, and only labels Core still has.
+  let rules: { labelId: string; role: "excluded" | "team" }[] | undefined;
+  if ("excludedLabelIds" in input || "teamLabelIds" in input) {
+    const excluded = "excludedLabelIds" in input ? labelList(input.excludedLabelIds, "excludedLabelIds") : [...current.excludedLabelIds];
+    if (excluded instanceof Response) return excluded;
+    const team = "teamLabelIds" in input ? labelList(input.teamLabelIds, "teamLabelIds") : [...current.teamLabelIds];
+    if (team instanceof Response) return team;
+    if (excluded.some((id) => team.includes(id))) return refuse(400, "validation", "A label can be in one list only.", { field: "teamLabelIds" });
+    const known = new Set((await listLabels(db as unknown as D1Database, installationId)).map((label) => label.id));
+    const unknown = [...excluded, ...team].find((id) => !known.has(id));
+    if (unknown) return refuse(400, "validation", "A chosen label no longer exists. Reload the page.", { field: excluded.includes(unknown) ? "excludedLabelIds" : "teamLabelIds" });
+    rules = [...excluded.map((labelId) => ({ labelId, role: "excluded" as const })), ...team.map((labelId) => ({ labelId, role: "team" as const }))];
+  }
+
+  // A new channel must be one the bot can see and post in now.
+  if (next.discordChannelId && next.discordChannelId !== current.discordChannelId) {
+    try {
+      if (!await context.services.discord.ready()) return refuse(503, "discord_unavailable", "Discord is not connected. Set it up in Settings > Integrations > Discord.");
+      if (!await channelInfo(context.services.discord, next.discordChannelId)) return refuse(422, "discord_channel_unavailable", "LancerLogin's Discord bot can't see that channel. Give it access to the channel, or choose another.", { field: "discordChannelId" });
+    } catch {
+      return refuse(503, "discord_unavailable", "Discord didn't answer. Try again in a minute.");
+    }
+  }
+
+  // One transaction. The label rules change only while the revision is still the one the page read, and the revision moves
+  // last, so a concurrent save makes the whole batch a no-op instead of mixing two saves.
+  const stillCurrent = "(SELECT revision FROM chores_settings WHERE installation_id=?)=?";
+  const statements: Statement[] = [];
+  if (rules) {
+    statements.push(db.prepare(`DELETE FROM chores_label_rules WHERE installation_id=? AND ${stillCurrent}`).bind(installationId, installationId, current.revision));
+    for (const rule of rules) statements.push(db.prepare(`INSERT INTO chores_label_rules(installation_id,label_id,role,updated_ms) SELECT ?,?,?,? WHERE ${stillCurrent}`).bind(installationId, rule.labelId, rule.role, now, installationId, current.revision));
+  }
+  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,dry_run=?,assign_time=?,reassign_time=?,period=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
+    .bind(next.enabled ? 1 : 0, next.dryRun ? 1 : 0, next.assignTime, next.reassignTime, next.period, next.discordChannelId, now, installationId, current.revision));
+  const results = await db.batch(statements);
+  if (results.at(-1)?.meta?.changes !== 1) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");
+
   const changes = [
     next.enabled !== current.enabled ? (next.enabled ? "chores.enabled" : "chores.disabled") : "",
     next.dryRun !== current.dryRun ? (next.dryRun ? "chores.dry_run_on" : "chores.dry_run_off") : "",
+    next.assignTime !== current.assignTime || next.reassignTime !== current.reassignTime || next.period !== current.period ? "chores.schedule_changed" : "",
+    next.discordChannelId !== current.discordChannelId ? "chores.discord_channel_changed" : "",
+    rules ? "chores.label_rules_changed" : "",
   ].filter(Boolean);
   if (changes.length) await db.batch(changes.map((action) => audit(db, actor, action, now)));
-  return json(await readSettings(db, now));
+  return json(await settingsView(db, now));
 }
 
 /** /admin/chores */
 export async function adminRoute(context: AdminRouteContext): Promise<Response | undefined> {
   const path = context.url.pathname.slice("/admin/chores".length);
+  if (path === "/today" || path.startsWith("/today/")) return todayRoute(context, path);
   const method = context.request.method;
-  if (path !== "/settings" || method !== "GET" && method !== "PUT") return undefined;
   const db = context.db as Database; const now = Date.now();
-  const { userId } = await requireAdmin(context);
-  return method === "GET" ? json(await readSettings(db, now)) : saveSettings(context, db, userId, now);
+  if (path === "/settings" && (method === "GET" || method === "PUT")) {
+    const { userId } = await requireAdmin(context);
+    return method === "GET" ? json(await settingsView(db, now)) : saveSettings(context, db, userId, now);
+  }
+  if (path === "/labels" && method === "GET") {
+    await requireAdmin(context);
+    return json({ labels: await listLabels(db as unknown as D1Database, installationId) });
+  }
+  if (path === "/discord/channels" && method === "GET") {
+    await requireAdmin(context);
+    try { return json(await listChannels(context.services.discord)); }
+    catch { return refuse(503, "discord_unavailable", "Discord didn't answer. Try again in a minute."); }
+  }
+  return undefined;
 }

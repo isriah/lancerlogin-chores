@@ -1,0 +1,124 @@
+// What the Schedule, Who gets chores and Discord cards show, as plain data and words, so it can be tested without a browser.
+// The shapes are the Worker's settings routes (plans/CHORES-PR2-CONTRACT.md, "HTTP API").
+import { clockText, longDate } from "./chores-today-model.ts";
+
+export const configurationPath = "/settings/configuration";
+export const configurationLabel = "Settings > Attendance > Configuration";
+export const labelsPath = "/settings/labels";
+export const labelsLabel = "Settings > Attendance > Labels";
+export const discordPath = "/settings/integrations";
+export const discordLabel = "Settings > Integrations > Discord";
+
+export type Settings = {
+  readonly enabled: boolean; readonly dryRun: boolean; readonly revision: number;
+  readonly assignTime: string; readonly reassignTime: string;
+  readonly period: "week" | "day";
+  readonly discordChannelId: string | null;
+  readonly excludedLabelIds: readonly string[]; readonly teamLabelIds: readonly string[];
+  readonly reportingStartDate: string | null;
+  readonly timeZone: string;
+};
+export type SettingsField = Exclude<keyof Settings, "revision" | "reportingStartDate" | "timeZone">;
+export type Label = { readonly id: string; readonly name: string; readonly active: boolean };
+export type Channel = { readonly id: string; readonly name: string; readonly category: string | null };
+export type ChannelsReply = { readonly connected: true; readonly channels: readonly Channel[] } | { readonly connected: false };
+
+/** The fields each card saves, so a card never sends another card's unsaved edits. */
+export const cardFields = {
+  chores: ["enabled", "dryRun"],
+  schedule: ["assignTime", "reassignTime", "period"],
+  who: ["excludedLabelIds", "teamLabelIds"],
+  discord: ["discordChannelId"],
+} as const satisfies Record<string, readonly SettingsField[]>;
+export type CardId = keyof typeof cardFields;
+
+/** The PUT body for one card: the shared revision and only that card's fields. */
+export function cardBody(card: CardId, revision: number, draft: Partial<Record<SettingsField, unknown>>): Record<string, unknown> {
+  const body: Record<string, unknown> = { revision };
+  for (const field of cardFields[card]) body[field] = draft[field];
+  return body;
+}
+
+/** A key that changes only when one card's saved values change, so a save in another card keeps this card's edits. */
+export function savedKey(card: CardId, settings: Settings): string {
+  return JSON.stringify(cardFields[card].map((field) => settings[field]));
+}
+
+/** The schedule's problem, or undefined. The replacement must come after the assignment on the same day. */
+export function scheduleProblem(assignTime: string, reassignTime: string): { field: "assignTime" | "reassignTime"; text: string } | undefined {
+  const valid = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!valid.test(assignTime)) return { field: "assignTime", text: "Enter the time to assign chores." };
+  if (!valid.test(reassignTime)) return { field: "reassignTime", text: "Enter the time to replace absent members." };
+  if (reassignTime <= assignTime) return { field: "reassignTime", text: `The replacement time must be later than the assignment time, ${clockText(assignTime)}.` };
+  return undefined;
+}
+
+/** The time zone in words, such as "Pacific Time", falling back to its IANA name. */
+export function timeZoneName(timeZone: string): string {
+  try {
+    const part = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longGeneric" }).formatToParts(0).find((item) => item.type === "timeZoneName");
+    return part?.value ?? timeZone;
+  } catch { return timeZone; }
+}
+
+/** What fair picking counts from. `null` means Attendance has no reporting start date, so all history counts. */
+export function reportingStartText(date: string | null): string {
+  return date
+    ? `Fair picking counts each member's chores since Attendance's reporting start date, ${longDate(date)}.`
+    : "Fair picking counts each member's chores over all history, because Attendance has no reporting start date.";
+}
+
+export type ChipList = "excludedLabelIds" | "teamLabelIds";
+export type Chip = { readonly id: string; readonly name: string; readonly missing: boolean; readonly archived: boolean };
+
+/** A list's chosen labels as chips, by name; a label that no longer exists is kept as a note the Admin can remove. */
+export function chips(ids: readonly string[], labels: readonly Label[]): Chip[] {
+  const byId = new Map(labels.map((label) => [label.id, label]));
+  return ids.map((id) => {
+    const label = byId.get(id);
+    return label ? { id, name: label.name, missing: false, archived: !label.active } : { id, name: "Deleted label", missing: true, archived: false };
+  }).sort((a, b) => Number(a.missing) - Number(b.missing) || a.name.localeCompare(b.name));
+}
+
+/** Labels either list may still add: active, and in neither list (a label is in one list only). */
+export function availableLabels(labels: readonly Label[], excluded: readonly string[], team: readonly string[]): Label[] {
+  const taken = new Set([...excluded, ...team]);
+  return labels.filter((label) => label.active && !taken.has(label.id)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The first option of an Add select. */
+export function addPrompt(available: number): string {
+  return available ? `Add a label (${available} available)…` : "Every label is already chosen";
+}
+
+/** Add a label to one list, taking it out of the other. */
+export function addLabel(lists: { excludedLabelIds: readonly string[]; teamLabelIds: readonly string[] }, list: ChipList, id: string) {
+  const other: ChipList = list === "excludedLabelIds" ? "teamLabelIds" : "excludedLabelIds";
+  return { ...lists, [list]: lists[list].includes(id) ? [...lists[list]] : [...lists[list], id], [other]: lists[other].filter((item) => item !== id) } as { excludedLabelIds: string[]; teamLabelIds: string[] };
+}
+
+export function removeLabel(lists: { excludedLabelIds: readonly string[]; teamLabelIds: readonly string[] }, list: ChipList, id: string) {
+  return { ...lists, [list]: lists[list].filter((item) => item !== id) } as { excludedLabelIds: string[]; teamLabelIds: string[] };
+}
+
+export const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join("\u0000") === [...b].sort().join("\u0000");
+
+export type ChannelGroup = { readonly category: string | null; readonly channels: readonly { readonly id: string; readonly label: string }[] };
+
+/** Channels grouped under their categories, in Discord's order. Channels with no category come first, ungrouped. */
+export function channelGroups(channels: readonly Channel[]): ChannelGroup[] {
+  const groups: { category: string | null; channels: { id: string; label: string }[] }[] = [];
+  for (const channel of channels) {
+    let group = groups.find((item) => item.category === channel.category);
+    if (!group) { group = { category: channel.category, channels: [] }; groups.push(group); }
+    group.channels.push({ id: channel.id, label: `#${channel.name.replace(/^#/, "")}` });
+  }
+  return groups.sort((a, b) => Number(a.category !== null) - Number(b.category !== null));
+}
+
+/** The words for the saved channel when it is not in the list just read. */
+export function savedChannelLabel(id: string, channels: readonly Channel[] | undefined): string {
+  const found = channels?.find((channel) => channel.id === id);
+  if (found) return `#${found.name.replace(/^#/, "")}`;
+  return channels ? "The saved channel (no longer visible to the bot)" : "The saved channel";
+}

@@ -63,8 +63,16 @@ export function createHarness(api: any) {
   const { db, state } = coreDatabase(test);
   const core = createCoreNotion();
   let lastCost: Cost = { d1: 0, external: 0, notion: 0 };
+  const discord = createDiscord();
   /** `services` for one invocation, as Core builds them per request and per job run. */
-  function services() { lastCost = { d1: 0, external: 0, notion: 0 }; return { notion: core.service(lastCost) }; }
+  function services() { lastCost = { d1: 0, external: 0, notion: 0 }; return { notion: core.service(lastCost), discord: discord.service }; }
+  /** One run of the chores.run job, as the scheduler calls it with steps. */
+  const job = () => api.jobs["chores.run"]({ db, services: services(), scheduler: { steps: true } });
+  /** Run the job until it has nothing left, at most `limit` slices. Returns how many slices worked. */
+  async function drain(limit = 60) {
+    for (let index = 0; index < limit; index++) if (!(await job())?.more) return index;
+    throw new Error("the job never ran out of work");
+  }
 
   async function call(method: string, path: string, init: { body?: unknown; role?: "admin" | "operator" | null; origin?: string } = {}) {
     const url = new URL(`https://worker.example.test${path}`);
@@ -113,5 +121,59 @@ export function createHarness(api: any) {
     if (values.dryRun !== undefined) test.run("UPDATE chores_settings SET dry_run=? WHERE installation_id='primary'", values.dryRun ? 1 : 0);
   }
 
-  return { test, db, state, core, services, call, setup, admin, bindAll, connect, settings };
+  return { test, db, state, core, discord, services, call, setup, admin, bindAll, connect, settings, job, drain };
+}
+
+export const guildId = "900000000000000001";
+export class DiscordError extends Error {
+  readonly status: number | undefined; readonly retryAfterMs: number | undefined;
+  constructor(status?: number, retryAfterMs?: number) { super(`Discord ${status ?? "unclear"}`); this.status = status; this.retryAfterMs = retryAfterMs; }
+}
+
+/**
+ * Core's Discord connection for one test server: channels, the messages sent, and `fail` to make the next matching request
+ * throw. Channel IDs are synthetic.
+ */
+export function createDiscord() {
+  const state = {
+    ready: true, nextId: 1,
+    channels: [
+      { id: "910000000000000001", name: "chores", type: 0, parent_id: "910000000000000009", position: 1, guild_id: guildId },
+      { id: "910000000000000002", name: "general", type: 0, parent_id: null, position: 0, guild_id: guildId },
+      { id: "910000000000000003", name: "voice", type: 2, parent_id: null, position: 2, guild_id: guildId },
+      { id: "910000000000000009", name: "Build season", type: 4, parent_id: null, position: 0, guild_id: guildId },
+    ] as any[],
+    hidden: new Set<string>(),
+    sent: [] as { channelId: string; body: any; id: string }[],
+    requests: [] as string[],
+    fail: undefined as ((method: string, path: string) => DiscordError | undefined) | undefined,
+  };
+  const service = {
+    async ready() { return state.ready; },
+    async client() {
+      return {
+        guildId,
+        async request(path: string, init: RequestInit) {
+          const method = init.method ?? "GET"; state.requests.push(`${method} ${path}`);
+          const failure = state.fail?.(method, path); if (failure) throw failure;
+          let match: RegExpMatchArray | null;
+          if (method === "GET" && path === `/guilds/${guildId}/channels`) return { body: state.channels };
+          if (method === "GET" && (match = path.match(/^\/channels\/(\d+)$/))) {
+            const channel = state.channels.find((item) => item.id === match![1]);
+            if (!channel || state.hidden.has(channel.id)) throw new DiscordError(404);
+            return { body: channel };
+          }
+          if (method === "POST" && (match = path.match(/^\/channels\/(\d+)\/messages$/))) {
+            const id = String(920000000000000000n + BigInt(state.nextId++));
+            state.sent.push({ channelId: match[1]!, body: JSON.parse(String(init.body)), id });
+            return { body: { id } };
+          }
+          throw new DiscordError(404);
+        },
+      };
+    },
+    providerStatus: (error: unknown) => error instanceof DiscordError ? error.status : undefined,
+    retryAfterMs: (error: unknown) => error instanceof DiscordError ? error.retryAfterMs : undefined,
+  };
+  return { state, service };
 }

@@ -2,13 +2,14 @@
 
 A LancerLogin module plugin that assigns rotating shop chores to the members checked in at a meeting, records them in Notion and announces them in Discord.
 
-**Status: v0.1.0, an early release.** This first part sets up Notion: the Chores and Chore log databases and the Person-write check. It does not assign chores yet: picking chores, the Chore log rows, Discord and the Today's chores page come next.
+**Status: v1 in development.** Chores picks members for the day's chores at each required meeting, replaces anyone who hasn't checked in by the replacement time, records the assignments in the Notion Chore log and announces them in Discord. Admins and Operators follow the day on **Today's chores**; Reports list assignments and each member's chore days.
 
-**Needs Core's Notion connection and people matching: module SDK 1.10.0 or later.** Chores keeps no Notion token of its own. Core saves it in **Settings > Integrations > Notion** and sends every Notion request; Chores names one of its bindings, the databases an Admin chooses for it. Which member is which Notion account is Core's too: Core keeps the Notion People database in step with the roster, and Chores reads the matches from Core.
+**Needs module SDK 1.11.0 or later** (`listLabels`, `reportingStartDate`, `baselineModule`), and Core's Notion connection and people matching. Chores keeps no Notion token of its own. Core saves it in **Settings > Integrations > Notion** and sends every Notion request; Chores names one of its bindings, the databases an Admin chooses for it. Which member is which Notion account is Core's too: Core keeps the Notion People database in step with the roster, and Chores reads the matches from Core.
 
 | Plugin | LancerLogin Core | Module SDK | Module contract |
 | --- | --- | --- | --- |
 | 0.1.x | `>=2.1.0-beta.14 <3.0.0` | `^1.10.0` | 1 |
+| next | `>=2.1.0-beta.15 <3.0.0` | `^1.11.0` | 1 |
 
 ## Notion
 
@@ -23,10 +24,10 @@ It also looks up one workspace user (`users: ["retrieve"]`) for the Person-write
 
 Core's Notion connection needs these of Notion's five capabilities: **Read content**, **Insert content**, **Update content** and **Read user information** (without email addresses). It does not use Insert comments.
 
-Each database needs the properties below, by name and type. Other properties, such as a formula for the exit TV, are allowed and never written.
+Each database needs the columns below, of these types. They can have any names: when you choose each database, Core's table matches them to your columns, guesses from names like these, and can create a missing column or Status option for you (LancerLogin Core 2.1.0-beta.16 or later). Other columns, such as a formula for the exit TV, are allowed and never written.
 
 - **Chores:** Name (title), Area (select), Active (checkbox), People needed (number), Days (multi-select), Notes (rich text).
-- **Chore log:** Name (title), Date (date), Chore (relation to Chores), Person (people), Status (select with the options Assigned, Replacement and Reassigned (not checked in); Chores never creates options), Done (checkbox, ticked by members, never written by Chores), Assigned by (rich text).
+- **Chore log:** Name (title), Date (date), Chore (relation to the Chores database), Person (people), Status (select with options for Assigned, Replacement and Reassigned (not checked in)), Done (checkbox, ticked by members, never written by Chores), Assigned by (rich text).
 
 ### People
 
@@ -35,7 +36,7 @@ Chores has no People database of its own. Core's people matching (**Settings > I
 ## Setup
 
 1. Save the Notion token in **Settings > Integrations > Notion**, share the Chores and Chore log databases with that connection in Notion, and set up people matching there (the People database).
-2. On the Chores setup screen, choose the database for each binding and select **Verify databases**.
+2. On the Chores setup screen, paste each database's link, choose **Read columns**, check the matches and choose **Save**. Chores verifies both databases as soon as both are saved.
 3. Run the **Person-write check**: Chores adds one "TEST – Person write check – date" row to the Chore log with Person set to an account you choose from Core's copy of People, reads it back and moves only that row to Notion's trash. Notion notifies that person, so use a test account that has agreed to it.
 4. In **Settings > Modules > Chores**, turn Chores on. It starts in dry-run, which reads Notion and counts what it would change but writes nothing.
 
@@ -47,7 +48,11 @@ The roster includes minors. Chores sends Notion only chore, date, person and sta
 
 ## Limits
 
-This release has no background job. The `chores.run` job arrives with the picking engine.
+- **One job, `chores.run`, every 5 minutes.** A pass can start up to 5 minutes after its time.
+- **Fair picking counts from Attendance's reporting start date** (Settings > Attendance > Configuration); blank means all history. Chores has no season date of its own.
+- **Only required meetings get chores.** A day without one is skipped.
+- **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's log.
+- **Members without a Notion match are still assigned**, with Person left empty; Today's chores lists them.
 
 ## Development
 
