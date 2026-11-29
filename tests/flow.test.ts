@@ -1,0 +1,198 @@
+// A chores day end to end through the routes and the job: settings, the assignment pass, Chore log rows, the Discord post,
+// the replacement pass, a hand reassignment, the Done copy and dry-run. Core's projections are stand-in fixtures; Notion and
+// Discord are stubs. Every member is synthetic ("Test Student A", @example.test).
+import "./helpers/sdk-hooks.ts";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHarness } from "./helpers/harness.ts";
+import { choreRow, ids, personA, personB, seed, stubNotion } from "./helpers/notion-stub.ts";
+import { attendance, baselines, labels, peopleAccounts, roster } from "./helpers/module-sdk-stub.ts";
+const { default: api } = await import("../src/api.ts");
+const { step } = await import("../src/job.ts");
+const { forgetChannelNames } = await import("../src/today.ts");
+const { localDate } = await import("../src/time.ts");
+
+const zone = "America/New_York";
+const members = ["A", "B", "C", "D", "E", "F"].map((letter, index) => ({
+  id: `m-${letter.toLowerCase()}`, externalId: `90${index + 1}`, firstName: "Test Student", lastName: letter, email: `student.${letter.toLowerCase()}@example.test`,
+  discordUserId: index < 4 ? `93000000000000000${index + 1}` : null, labels: [{ id: index % 2 ? "label-code" : "label-build", name: index % 2 ? "Test Code" : "Test Build" }],
+}));
+const chores = [
+  choreRow({ id: "d0000000-0000-4000-8000-000000000001", name: "Classroom", peopleNeeded: 2 }),
+  choreRow({ id: "d0000000-0000-4000-8000-000000000002", name: "Sweep pit" }),
+  choreRow({ id: "d0000000-0000-4000-8000-000000000003", name: "Whiteboards" }),
+  choreRow({ id: "d0000000-0000-4000-8000-000000000004", name: "Retired chore", active: false }),
+];
+
+async function day(run: (h: ReturnType<typeof createHarness>, notion: ReturnType<typeof stubNotion>, today: string) => Promise<void>, options: { dryRun?: boolean } = {}) {
+  const notion = stubNotion();
+  forgetChannelNames();
+  try {
+    const h = createHarness(api);
+    for (const member of members.slice(2)) h.test.run("INSERT INTO members(id,installation_id,external_id,first_name,last_name,email) VALUES (?,?,?,?,?,?)", member.id, "primary", member.externalId, member.firstName, member.lastName, member.email);
+    h.test.run("INSERT INTO member_labels(id,installation_id,name) VALUES ('label-build','primary','Test Build'),('label-code','primary','Test Code'),('label-exempt','primary','Test Chores exempt')");
+    const today = localDate(Date.now(), zone);
+    attendance.available = true;
+    attendance.meetings = { [today]: [{ id: "meeting-1", title: "Test build session", startsAt: `${today}T19:00:00.000Z`, endsAt: `${today}T22:00:00.000Z`, required: true, audienceMode: "all", audienceLabelIds: [] }] };
+    attendance.present = { [today]: members.slice(0, 5).map((member) => ({ memberId: member.id, meetingId: "meeting-1", firstCheckInAt: `${today}T19:05:00.000Z`, checkedOut: false })) };
+    attendance.expected = { [today]: members.map((member) => ({ memberId: member.id, expected: true, reason: "expected" })) };
+    roster.members = members;
+    labels.rows = [{ id: "label-build", name: "Test Build", active: true }, { id: "label-code", name: "Test Code", active: true }, { id: "label-exempt", name: "Test Chores exempt", active: true }];
+    baselines.attendance = null;
+    peopleAccounts.rows = [
+      { memberId: "m-a", externalId: "901", name: "Test Student A", notionUserId: personA, matched: true },
+      { memberId: "m-b", externalId: "902", name: "Test Student B", notionUserId: personB, matched: true },
+    ];
+    seed(notion, ids.choresSource, chores);
+    await h.connect();
+    h.settings({ enabled: true, dryRun: options.dryRun ?? false });
+    // Due all day long, wherever the clock is, except in the first minute after local midnight.
+    h.test.run("UPDATE chores_settings SET assign_time='00:00',reassign_time='23:59',discord_channel_id='910000000000000001' WHERE installation_id='primary'");
+    await run(h, notion, today);
+  } finally { notion.restore(); }
+}
+
+const live = (h: ReturnType<typeof createHarness>, today: string) =>
+  h.test.rows<{ id: string; choreName: string; slot: number; memberId: string | null; status: string; notionState: string; notionPageId: string | null; done: number }>(
+    "SELECT id,chore_name AS choreName,slot,member_id AS memberId,status,notion_state AS notionState,notion_page_id AS notionPageId,done FROM chores_assignments WHERE run_date=? ORDER BY chore_name,slot,created_ms", today);
+const logRows = (notion: ReturnType<typeof stubNotion>) => notion.rows.get(ids.logSource)!.filter((row: any) => !row.in_trash);
+const titleOf = (row: any) => row.properties.Name.title.map((part: any) => part.text?.content ?? part.plain_text).join("");
+
+test("settings: times, labels and the Discord channel are checked before they are saved", () => day(async (h) => {
+  const settings = await h.admin("GET", "/settings");
+  assert.equal(settings.status, 200);
+  assert.equal(settings.body.reportingStartDate, null);
+  const save = (body: Record<string, unknown>) => h.admin("PUT", "/settings", { revision: settings.body.revision, ...body });
+  assert.equal((await save({ assignTime: "15:00", reassignTime: "14:59" })).body.field, "reassignTime");
+  assert.equal((await save({ excludedLabelIds: ["label-exempt"], teamLabelIds: ["label-exempt"] })).status, 400);
+  assert.equal((await save({ teamLabelIds: ["label-gone"] })).body.field, "teamLabelIds");
+  h.discord.state.hidden.add("910000000000000002");
+  assert.equal((await save({ discordChannelId: "910000000000000002" })).body.code, "discord_channel_unavailable");
+  const saved = await save({ assignTime: "15:00", reassignTime: "15:30", excludedLabelIds: ["label-exempt"], teamLabelIds: ["label-build", "label-code"] });
+  assert.equal(saved.status, 200);
+  assert.deepEqual([saved.body.excludedLabelIds, saved.body.teamLabelIds.sort(), saved.body.revision], [["label-exempt"], ["label-build", "label-code"], settings.body.revision + 1]);
+  assert.equal((await save({ dryRun: true })).status, 409, "the revision moved, so the old page is stale");
+  const channels = await h.admin("GET", "/discord/channels");
+  assert.deepEqual(channels.body, { connected: true, channels: [{ id: "910000000000000002", name: "general", category: null }, { id: "910000000000000001", name: "chores", category: "Build season" }] });
+  assert.equal((await h.admin("GET", "/settings", undefined, "operator")).status, 403);
+  assert.equal((await h.admin("GET", "/labels")).body.labels.length, 3);
+}));
+
+test("a day: assignment, Chore log, Discord, replacement, a hand reassignment and the Done copy", () => day(async (h, notion, today) => {
+  await h.drain();
+  let rows = live(h, today);
+  assert.equal(rows.length, 4, "Classroom needs two, the others one; the inactive chore is left out");
+  assert.ok(rows.every((row) => row.status === "assigned" && row.notionState === "created" && row.notionPageId));
+  assert.equal(new Set(rows.map((row) => row.memberId)).size, 4, "nobody has two chores");
+  assert.equal(logRows(notion).length, 4);
+  const withPerson = logRows(notion).filter((row: any) => row.properties.Person?.people?.length);
+  assert.ok(withPerson.every((row: any) => [personA, personB].includes(row.properties.Person.people[0].id)), "Person only for matched members");
+  // One post, pinging exactly the assigned members who have Discord.
+  assert.equal(h.discord.state.sent.length, 1);
+  const post = h.discord.state.sent[0]!.body;
+  assert.match(post.content, /^\*\*Chores – /);
+  const pinged = rows.map((row) => members.find((member) => member.id === row.memberId)!.discordUserId).filter(Boolean).sort();
+  assert.deepEqual([...post.allowed_mentions.users].sort(), pinged);
+  assert.deepEqual(post.allowed_mentions.parse, []);
+
+  // Today's chores, as an Operator.
+  const page = await h.admin("GET", "/today", undefined, "operator");
+  assert.equal(page.status, 200);
+  assert.equal(page.body.assign.discord.state, "sent");
+  assert.equal(page.body.channel.name, "chores");
+  assert.equal(page.body.canRunReassign, true);
+  assert.equal(page.body.preview.lines.length, 3);
+
+  // A holder goes home; the replacement pass replaces them from checked-in members with no chore.
+  const leaving = rows.find((row) => row.memberId !== "m-f")!;
+  attendance.present[today] = attendance.present[today]!.filter((row) => row.memberId !== leaving.memberId);
+  const replaced = await h.admin("POST", "/today/reassign", { date: today });
+  assert.equal(replaced.status, 200, replaced.text);
+  assert.equal((await h.admin("POST", "/today/reassign", { date: today })).body.code, "already_run");
+  await h.drain();
+  rows = live(h, today);
+  const retired = rows.find((row) => row.id === leaving.id)!;
+  assert.equal(retired.status, "reassigned");
+  const replacement = rows.find((row) => row.status === "replacement" || row.status === "unfilled" && row.choreName === leaving.choreName && row.slot === leaving.slot)!;
+  assert.ok(replacement);
+  const retiredPage = notion.pages.get(retired.notionPageId!);
+  assert.equal(retiredPage.properties.Status.select.id, "stat-2", "the old row says Reassigned (not checked in)");
+  assert.equal(h.discord.state.sent.length, 2);
+  assert.equal(h.discord.state.sent[1]!.body.message_reference.message_id, h.discord.state.sent[0]!.id, "the change is a reply to the post");
+  assert.doesNotMatch(h.discord.state.sent[1]!.body.content, new RegExp(members.find((member) => member.id === leaving.memberId)!.discordUserId ?? "^$"), "the absent member is named, not pinged");
+
+  // A hand reassignment: the suggestion first, a stale holder refused.
+  // F arrives late, checked in with no chore: the only option.
+  attendance.present[today]!.push({ memberId: "m-f", meetingId: "meeting-1", firstCheckInAt: `${today}T20:00:00.000Z`, checkedOut: false });
+  const target = rows.find((row) => row.status === "assigned")!;
+  const options = await h.admin("GET", `/today/reassign-options?assignment=${target.id}`, undefined, "operator");
+  assert.equal(options.status, 200);
+  assert.deepEqual(options.body.options.map((option: { memberId: string }) => option.memberId), ["m-f"]);
+  assert.deepEqual(options.body.suggested, options.body.options[0]);
+  assert.equal((await h.admin("POST", "/today/reassign-slot", { assignmentId: target.id, expectedMemberId: "m-nobody", memberId: "m-f" }, "operator")).status, 409);
+  assert.equal((await h.admin("POST", "/today/reassign-slot", { assignmentId: target.id, expectedMemberId: target.memberId, memberId: "m-a-not-here" }, "operator")).status, 409);
+  const moved = await h.admin("POST", "/today/reassign-slot", { assignmentId: target.id, expectedMemberId: target.memberId, memberId: "m-f" }, "operator");
+  assert.equal(moved.status, 200, moved.text);
+  assert.equal(moved.body.assignments.find((row: { memberId: string; status: string }) => row.memberId === "m-f")?.status, "replacement");
+  await h.drain();
+  assert.equal(h.discord.state.sent.length, 3, "a reply names the hand reassignment");
+  assert.equal(notion.pages.get(live(h, today).find((row) => row.id === target.id)!.notionPageId!).properties.Status.select.id, "stat-2");
+
+  // Done ticked in Notion reaches the copy on the next Done sweep.
+  const ticked = live(h, today).find((row) => row.status === "assigned" && row.notionPageId)!;
+  const tickedPage = notion.pages.get(ticked.notionPageId!);
+  tickedPage.properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  tickedPage.last_edited_time = new Date(Date.now() + 1000).toISOString();
+  for (let index = 0; index < 5 && await step(h.db, h.services() as any, Date.now() + 11 * 60_000) === "worked"; index++);
+  assert.equal(live(h, today).find((row) => row.id === ticked.id)!.done, 1);
+}));
+
+test("a Chore log row Notion already has is adopted, not made twice", () => day(async (h, notion, today) => {
+  await h.drain(); // catalogue, plan, post, rows
+  const before = logRows(notion).length;
+  // Forget one row locally as if the create's answer was lost, with the row still in Notion.
+  const row = live(h, today)[0]!;
+  h.test.run("UPDATE chores_assignments SET notion_state='uncertain',notion_page_id=NULL WHERE id=?", row.id);
+  await h.drain();
+  assert.equal(logRows(notion).length, before, "no second row");
+  assert.equal(live(h, today)[0]!.notionState, "created");
+  assert.ok(logRows(notion).some((page: any) => titleOf(page).startsWith(`${row.choreName} – `)));
+}));
+
+test("dry-run plans and shows the day but writes nothing to Notion and posts nothing", () => day(async (h, notion, today) => {
+  await h.drain();
+  const rows = live(h, today);
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every((row) => row.notionState === "skipped"));
+  assert.equal(logRows(notion).length, 0);
+  assert.equal(h.discord.state.sent.length, 0);
+  const page = await h.admin("GET", "/today");
+  assert.equal(page.body.dryRun, true);
+  assert.equal(page.body.assign.discord.state, "none");
+  assert.ok(page.body.preview.lines.length);
+}, { dryRun: true }));
+
+test("Chores off does nothing; no meeting skips the day; an uncertain Discord send waits for Retry", () => day(async (h, _notion, today) => {
+  h.settings({ enabled: false });
+  assert.deepEqual(await h.job(), {});
+  assert.equal(h.test.rows("SELECT * FROM chores_runs").length, 0);
+  h.settings({ enabled: true });
+  attendance.meetings[today] = [];
+  await h.drain();
+  assert.equal(h.test.rows<{ status: string; skipReason: string }>("SELECT status,skip_reason AS skipReason FROM chores_runs WHERE pass='assign'")[0]!.skipReason, "no_meeting");
+  assert.equal((await h.admin("GET", "/today")).body.meeting, null);
+
+  h.test.run("DELETE FROM chores_runs");
+  attendance.meetings[today] = [{ id: "meeting-1", title: "Test build session", startsAt: `${today}T19:00:00.000Z`, endsAt: `${today}T22:00:00.000Z`, required: true, audienceMode: "all", audienceLabelIds: [] }];
+  const { DiscordError } = await import("./helpers/harness.ts");
+  h.discord.state.fail = (method) => method === "POST" ? new DiscordError(undefined) : undefined;
+  await h.drain();
+  assert.equal(h.test.rows<{ state: string }>("SELECT discord_state AS state FROM chores_runs WHERE pass='assign'")[0]!.state, "uncertain");
+  assert.equal(h.discord.state.sent.length, 0);
+  h.discord.state.fail = undefined;
+  await h.drain();
+  assert.equal(h.discord.state.sent.length, 0, "never resent on its own");
+  assert.equal((await h.admin("POST", "/today/retry-discord", { date: today, pass: "assign" })).status, 200);
+  await h.drain();
+  assert.equal(h.discord.state.sent.length, 1);
+}));

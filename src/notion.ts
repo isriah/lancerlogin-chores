@@ -267,6 +267,14 @@ export class ChoresNotion {
     return this.#create(properties);
   }
 
+  /** Change allow-listed properties of one Chore log row; nothing else on the page changes. */
+  async updateLogRow(schema: Schema, id: string, properties: Json): Promise<void> {
+    assertWritable(schema, properties);
+    const page = pageId(id);
+    await this.#call(this.writeCost(page), () => this.#notion.updatePage("log", page, { properties }));
+    this.#remember(page);
+  }
+
   /** One Chore log row. Core refuses a page of any other database. */
   async logPage(id: string): Promise<Json> {
     const page = pageId(id);

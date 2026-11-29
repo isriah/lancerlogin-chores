@@ -11,6 +11,7 @@ import { listNotionPeopleAccounts, type D1Database, type NotionBinding, type Not
 import { audit, installationId, json, object, refuse, type Database, type Statement } from "./http.ts";
 import { AppError, ChoresNotion, bindingIds, canonicalId, requiredBindings, type BindingId, type Schema } from "./notion.ts";
 import { personWriteCheck } from "./write-check.ts";
+import type { DiscordService } from "./discord.ts";
 
 /** What Core gives a route or job. */
 export type NotionServices = { readonly notion: NotionService };
@@ -97,7 +98,7 @@ export const writeCheckStepSql = `EXISTS(SELECT 1 FROM chores_notion WHERE insta
 
 export type AdminRouteContext = {
   readonly request: Request; readonly url: URL; readonly db: unknown; readonly dashboardOrigin: string | undefined;
-  readonly services: NotionServices;
+  readonly services: NotionServices & { readonly discord: DiscordService };
   requireRole(roles: readonly ("admin" | "operator")[]): Promise<{ readonly userId: string }>;
   requireDashboardOrigin(message: string): void;
   json<T = unknown>(maxBytes?: number): Promise<T>;

@@ -1,0 +1,211 @@
+// The database side of picking: load one local day, run the assignment pass, the replacement pass and a single-slot
+// reassignment, and save the result. Planning is local (no Notion, no Discord), so it fits one request or job slice; the
+// job delivers to Notion and Discord afterwards. Every pass is one D1 batch that starts with a plain INSERT of its run
+// row, so a second run of the same pass fails that INSERT and the whole batch rolls back: a pass happens at most once.
+import { expectedMembersForDay, listActiveRosterWithLabels, meetingsOnLocalDate, presentMembersForDay, type D1Database } from "@lancerlogin/module-sdk/api";
+import { readSettings, seasonStart, type Settings } from "./admin.ts";
+import { event, installationId, type Database, type Statement } from "./http.ts";
+import { assignedDays, type LedgerRow } from "./ledger.ts";
+import { planAssignment, planReplacement, replacementOptions, type Candidate, type LiveHolding, type Slot } from "./pick.ts";
+import { localDate, timeZone } from "./time.ts";
+
+export type Meeting = { readonly id: string; readonly title: string; readonly startsAt: string; readonly endsAt: string };
+export type RosterMember = { readonly id: string; readonly name: string; readonly discordUserId: string | null; readonly labelIds: readonly string[] };
+export type CatalogChore = { readonly id: string; readonly name: string; readonly area: string | null; readonly peopleNeeded: number; readonly url: string | null };
+
+export type Day = {
+  readonly date: string; readonly zone: string; readonly settings: Settings;
+  /** undefined while Attendance is unavailable. */
+  readonly meetings: readonly Meeting[] | undefined;
+  readonly roster: ReadonlyMap<string, RosterMember>;
+  readonly expected: ReadonlySet<string>;
+  /** Checked in at one of the day's required meetings and not checked out. */
+  readonly present: ReadonlySet<string>;
+  readonly eligible: readonly Candidate[];
+  readonly chores: readonly CatalogChore[];
+  readonly seasonStart: string | null;
+};
+
+const name = (member: { firstName: string; lastName: string }) => `${member.firstName} ${member.lastName}`.trim();
+
+/** Weekday of a local date, 0 for Sunday. */
+export const weekday = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay();
+
+/** The crew period a date belongs to: that week's Monday in week mode, the date itself in day mode. */
+export function periodKey(date: string, period: "week" | "day"): string {
+  if (period === "day") return date;
+  const at = new Date(`${date}T12:00:00Z`);
+  at.setUTCDate(at.getUTCDate() - ((at.getUTCDay() + 6) % 7));
+  return at.toISOString().slice(0, 10);
+}
+
+/** Active catalogue chores that run on a date: Days blank (mask 0) or including its weekday. */
+export async function choresFor(db: Database, date: string): Promise<CatalogChore[]> {
+  const rows = await db.prepare("SELECT page_id AS id,name,area,people_needed AS peopleNeeded,page_url AS url FROM chores_catalog WHERE installation_id=? AND active=1 AND (days_mask=0 OR (days_mask >> ?) & 1 = 1) ORDER BY name COLLATE NOCASE,page_id")
+    .bind(installationId, weekday(date)).all<CatalogChore>();
+  return rows.results ?? [];
+}
+
+/** Everything picking needs about one local day, read in parallel. */
+export async function loadDay(db: Database, now: number, date?: string): Promise<Day> {
+  const zone = await timeZone(db);
+  const day = date ?? localDate(now, zone);
+  const core = db as unknown as D1Database;
+  const [settings, meetings, present, expected, roster, chores, starts] = await Promise.all([
+    readSettings(db, now),
+    meetingsOnLocalDate(core, installationId, day, { requiredOnly: true }),
+    presentMembersForDay(core, installationId, day, { requiredOnly: true }),
+    expectedMembersForDay(core, installationId, day, { requiredOnly: true }),
+    listActiveRosterWithLabels(core, installationId, day),
+    choresFor(db, day),
+    seasonStart(db),
+  ]);
+  const members = new Map<string, RosterMember>(roster.map((member) => [member.id, { id: member.id, name: name(member), discordUserId: member.discordUserId ?? null, labelIds: member.labels.map((label) => label.id) }]));
+  const expectedIds = new Set((expected ?? []).filter((row) => row.expected).map((row) => row.memberId));
+  const excluded = new Set(settings.excludedLabelIds); const teams = new Set(settings.teamLabelIds);
+  const eligible = [...members.values()].filter((member) => expectedIds.has(member.id) && !member.labelIds.some((id) => excluded.has(id)))
+    .map((member) => ({ memberId: member.id, name: member.name, teamLabelIds: member.labelIds.filter((id) => teams.has(id)) }));
+  // A member counts as present while their latest required-meeting check-in has not been followed by a check-out.
+  const presentIds = new Set((present ?? []).filter((row) => !row.checkedOut).map((row) => row.memberId));
+  return {
+    date: day, zone, settings, meetings: meetings?.map(({ id, title, startsAt, endsAt }) => ({ id, title, startsAt, endsAt })),
+    roster: members, expected: expectedIds, present: presentIds, eligible, chores, seasonStart: starts,
+  };
+}
+
+/** Days each member was assigned a chore since the season start, before `date`. */
+export async function daysAssigned(db: Database, day: Pick<Day, "date" | "seasonStart">): Promise<Map<string, number>> {
+  const rows = await db.prepare("SELECT member_id AS memberId,run_date AS runDate,dry_run AS dryRun,status,done FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND member_id IS NOT NULL AND run_date>=? AND run_date<?")
+    .bind(installationId, day.seasonStart ?? "0000-00-00", day.date).all<{ memberId: string; runDate: string; dryRun: number; status: LedgerRow["status"]; done: number }>();
+  return assignedDays((rows.results ?? []).map((row) => ({ ...row, dryRun: row.dryRun === 1, done: row.done === 1 })), day.seasonStart, day.date);
+}
+
+export type PassResult = { readonly ok: true } | { readonly ok: false; readonly code: "already_run" | "not_assigned" | "attendance_unavailable" | "no_meeting" | "no_chores" };
+
+const runExists = async (db: Database, date: string, pass: "assign" | "reassign", dryRun: boolean) =>
+  Boolean(await db.prepare("SELECT 1 AS present FROM chores_runs WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=?").bind(installationId, date, pass, dryRun ? 1 : 0).first());
+
+const insertRun = (db: Database, values: { date: string; pass: "assign" | "reassign"; dryRun: boolean; status: string; skipReason?: string; trigger: string; actor: string | null; seed: string | null; presence?: string[]; shortfall?: number; discord: "none" | "pending"; now: number }) =>
+  db.prepare("INSERT INTO chores_runs(installation_id,run_date,pass,dry_run,status,skip_reason,trigger,actor_user_id,rng_seed,presence_json,shortfall,discord_state,discord_nonce,created_ms,updated_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(installationId, values.date, values.pass, values.dryRun ? 1 : 0, values.status, values.skipReason ?? null, values.trigger, values.actor, values.seed, values.presence ? JSON.stringify(values.presence) : null, values.shortfall ?? 0, values.discord, values.discord === "pending" ? crypto.randomUUID().replaceAll("-", "").slice(0, 25) : null, values.now, values.now);
+
+const insertAssignment = (db: Database, values: { date: string; dryRun: boolean; choreId: string; choreName: string; slot: number; memberId: string | null; memberName: string | null; status: "assigned" | "replacement" | "unfilled"; now: number }) =>
+  db.prepare("INSERT INTO chores_assignments(installation_id,id,run_date,dry_run,chore_page_id,chore_name,slot,member_id,member_name,status,notion_state,created_ms,updated_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(installationId, crypto.randomUUID(), values.date, values.dryRun ? 1 : 0, values.choreId, values.choreName, values.slot, values.memberId, values.memberName, values.status,
+      values.dryRun || values.status === "unfilled" ? "skipped" : "pending", values.now, values.now);
+
+/** Whether the run should post to Discord: live, with a channel chosen. */
+const posts = (settings: Settings) => !settings.dryRun && Boolean(settings.discordChannelId);
+
+/** Record a skipped scheduled pass so the job stops checking it today. */
+export async function skipPass(db: Database, date: string, pass: "assign" | "reassign", dryRun: boolean, reason: string, now: number): Promise<void> {
+  await db.prepare("INSERT OR IGNORE INTO chores_runs(installation_id,run_date,pass,dry_run,status,skip_reason,trigger,created_ms,updated_ms) VALUES (?,?,?,?,'skipped',?,'schedule',?,?)")
+    .bind(installationId, date, pass, dryRun ? 1 : 0, reason, now, now).run();
+}
+
+/** The assignment pass for `day`. */
+export async function assignPass(db: Database, day: Day, trigger: "schedule" | "manual", actor: string | null, now: number): Promise<PassResult> {
+  const dryRun = day.settings.dryRun;
+  if (await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "already_run" };
+  if (!day.meetings) return { ok: false, code: "attendance_unavailable" };
+  if (!day.meetings.length) return { ok: false, code: "no_meeting" };
+  if (!day.chores.length) return { ok: false, code: "no_chores" };
+  const slots: Slot[] = day.chores.flatMap((chore) => Array.from({ length: Math.max(1, chore.peopleNeeded) }, (_, slot) => ({ choreId: chore.id, choreName: chore.name, slot })));
+  const key = periodKey(day.date, day.settings.period);
+  const [crew, days] = await Promise.all([
+    db.prepare("SELECT chore_page_id AS choreId,slot,member_id AS memberId,member_name AS memberName FROM chores_crew WHERE installation_id=? AND period_key=? AND dry_run=?").bind(installationId, key, dryRun ? 1 : 0).all<{ choreId: string; slot: number; memberId: string | null; memberName: string }>(),
+    daysAssigned(db, day),
+  ]);
+  const seed = crypto.randomUUID();
+  const plan = planAssignment({ slots, eligible: day.eligible, assignedDays: days, crew: crew.results ?? [], seed });
+  const statements: Statement[] = [
+    insertRun(db, { date: day.date, pass: "assign", dryRun, status: dryRun ? "done" : "planned", trigger, actor, seed, shortfall: plan.slots.filter((slot) => slot.status === "unfilled").length, discord: posts(day.settings) ? "pending" : "none", now }),
+    ...plan.newCrew.map((holder) => db.prepare("INSERT OR IGNORE INTO chores_crew(installation_id,period_key,dry_run,chore_page_id,slot,member_id,member_name,created_ms) VALUES (?,?,?,?,?,?,?,?)")
+      .bind(installationId, key, dryRun ? 1 : 0, holder.choreId, holder.slot, holder.memberId, holder.memberName, now)),
+    ...plan.slots.map((slot) => insertAssignment(db, { date: day.date, dryRun, ...slot, now })),
+    event(db, "pass.assign", now, { actor: actor ?? undefined, detail: { date: day.date, dryRun, trigger, slots: plan.slots.length } }),
+  ];
+  try { await db.batch(statements); }
+  catch (error) { if (await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "already_run" }; throw error; }
+  return { ok: true };
+}
+
+type HoldingRow = { id: string; choreId: string; choreName: string; slot: number; memberId: string | null; memberName: string | null; status: LiveHolding["status"]; notionPageId: string | null };
+
+/** Today's live holdings: one per slot. */
+export async function liveHoldings(db: Database, date: string, dryRun: boolean): Promise<HoldingRow[]> {
+  const rows = await db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_page_id AS notionPageId FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND status IN ('assigned','replacement','unfilled') ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot")
+    .bind(installationId, date, dryRun ? 1 : 0).all<HoldingRow>();
+  return rows.results ?? [];
+}
+
+const holdings = (rows: readonly HoldingRow[]): LiveHolding[] => rows.map((row) => ({ assignmentId: row.id, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: row.memberId, memberName: row.memberName, status: row.status }));
+
+/**
+ * Take a holder off a slot. With a Chore log row it is marked for a Status update ("Reassigned (not checked in)"); without
+ * one nothing is sent to Notion. An unfilled row has no Notion row and is simply removed.
+ */
+const retire = (db: Database, row: HoldingRow, now: number): Statement => row.status === "unfilled"
+  ? db.prepare("DELETE FROM chores_assignments WHERE installation_id=? AND id=? AND status='unfilled'").bind(installationId, row.id)
+  : db.prepare("UPDATE chores_assignments SET status='reassigned',notion_state=CASE WHEN notion_page_id IS NOT NULL THEN 'pending' ELSE 'skipped' END,updated_ms=? WHERE installation_id=? AND id=? AND status=?")
+    .bind(now, installationId, row.id, row.status);
+
+/** The replacement pass for `day`: holders not checked in now are replaced from members who are. */
+export async function replacementPass(db: Database, day: Day, trigger: "schedule" | "manual", actor: string | null, now: number): Promise<PassResult> {
+  const dryRun = day.settings.dryRun;
+  if (!await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "not_assigned" };
+  if (await runExists(db, day.date, "reassign", dryRun)) return { ok: false, code: "already_run" };
+  if (!day.meetings) return { ok: false, code: "attendance_unavailable" };
+  const [rows, days] = await Promise.all([liveHoldings(db, day.date, dryRun), daysAssigned(db, day)]);
+  const seed = crypto.randomUUID();
+  const plan = planReplacement({ holdings: holdings(rows), present: day.present, eligible: day.eligible, assignedDays: days, seed });
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const statements: Statement[] = [];
+  let changed = 0, shortfall = 0;
+  for (const item of plan) {
+    const row = byId.get(item.assignmentId)!;
+    if (item.outcome === "kept" || row.status === "unfilled" || row.memberId === null) continue;
+    changed++;
+    statements.push(retire(db, row, now));
+    if (item.replacement) statements.push(insertAssignment(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, status: "replacement", now }));
+    else { shortfall++; statements.push(insertAssignment(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: null, memberName: null, status: "unfilled", now })); }
+  }
+  statements.unshift(insertRun(db, { date: day.date, pass: "reassign", dryRun, status: dryRun ? "done" : "planned", trigger, actor, seed, presence: [...day.present].sort(), shortfall, discord: changed && posts(day.settings) ? "pending" : "none", now }));
+  statements.push(event(db, "pass.reassign", now, { actor: actor ?? undefined, detail: { date: day.date, dryRun, trigger, changed, shortfall } }));
+  try { await db.batch(statements); }
+  catch (error) { if (await runExists(db, day.date, "reassign", dryRun)) return { ok: false, code: "already_run" }; throw error; }
+  return { ok: true };
+}
+
+export type SlotOptions = { readonly row: HoldingRow; readonly options: { memberId: string; name: string; days: number }[] };
+
+/** Who could take one of today's slots now: checked in, eligible, no chore today. */
+export async function slotOptions(db: Database, day: Day, assignmentId: string): Promise<SlotOptions | undefined> {
+  const [rows, days] = await Promise.all([liveHoldings(db, day.date, day.settings.dryRun), daysAssigned(db, day)]);
+  const row = rows.find((item) => item.id === assignmentId);
+  if (!row) return undefined;
+  // The same seed for the whole day, so the suggestion does not change each time the dialog opens.
+  const seed = `${day.date}:${assignmentId}`;
+  return { row, options: replacementOptions({ holdings: holdings(rows), present: day.present, eligible: day.eligible, assignedDays: days, seed }) };
+}
+
+export type ReassignResult = { readonly ok: true } | { readonly ok: false; readonly code: "not_found" | "stale"; readonly reason: string };
+
+/** Hand one of today's slots to a chosen member. Refused when the slot or the member's availability changed. */
+export async function reassignSlot(db: Database, day: Day, input: { assignmentId: string; expectedMemberId: string | null; memberId: string }, actor: string, now: number): Promise<ReassignResult> {
+  const found = await slotOptions(db, day, input.assignmentId);
+  if (!found) return { ok: false, code: "not_found", reason: "This chore is no longer on today's list." };
+  if (found.row.memberId !== input.expectedMemberId) return { ok: false, code: "stale", reason: "Someone else changed this chore." };
+  const choice = found.options.find((option) => option.memberId === input.memberId);
+  if (!choice) return { ok: false, code: "stale", reason: "That member is no longer available: they checked out or took another chore." };
+  const dryRun = day.settings.dryRun;
+  const statements = [
+    retire(db, found.row, now),
+    insertAssignment(db, { date: day.date, dryRun, choreId: found.row.choreId, choreName: found.row.choreName, slot: found.row.slot, memberId: choice.memberId, memberName: choice.name, status: "replacement", now }),
+    // Discord gets a reply naming the change; the job sends it. IDs only in the event.
+    event(db, posts(day.settings) ? "reassign.slot.discord_pending" : "reassign.slot", now, { actor, detail: { date: day.date, dryRun, slot: found.row.slot, chore: found.row.choreId, from: found.row.memberId, to: choice.memberId } }),
+  ];
+  try { await db.batch(statements); }
+  catch { return { ok: false, code: "stale", reason: "Someone else changed this chore." }; }
+  return { ok: true };
+}

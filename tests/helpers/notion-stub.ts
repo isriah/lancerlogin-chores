@@ -124,6 +124,9 @@ export function stubNotion(): Stub {
       if (call.body.filter_properties) throw new Error("filter_properties must not be used");
       let rows = (stub.rows.get(match[1]!) ?? []).filter((row) => !row.in_trash);
       const filter = call.body.filter;
+      const byId = (row: any, property: string) => (Object.values(row.properties) as any[]).find((item) => decodeURIComponent(item.id) === decodeURIComponent(property));
+      if (filter?.date?.equals) rows = rows.filter((row) => byId(row, filter.property)?.date?.start === filter.date.equals);
+      if (filter?.timestamp === "last_edited_time") rows = rows.filter((row) => (row.last_edited_time ?? "") >= filter.last_edited_time.on_or_after);
       if (filter?.people?.is_not_empty) rows = rows.filter((row) => (Object.values(row.properties) as any[]).find((property) => decodeURIComponent(property.id) === decodeURIComponent(filter.property))?.people?.length);
       const start = call.body.start_cursor ? Number(call.body.start_cursor) : 0;
       const size = Math.min(call.body.page_size ?? 100, stub.pageSize);
@@ -142,7 +145,7 @@ export function stubNotion(): Stub {
         if (!name) return response({ object: "error", status: 400, code: "validation_error" }, 400);
         properties[name] = { id: source.properties[name].id, type: source.properties[name].type, ...stored(value) };
       }
-      const page = { object: "page", id: crypto.randomUUID(), url: "https://app.notion.com/p/created", parent: { type: "data_source_id", data_source_id: sourceId }, properties };
+      const page = { object: "page", id: crypto.randomUUID(), url: "https://app.notion.com/p/created", last_edited_time: new Date().toISOString(), parent: { type: "data_source_id", data_source_id: sourceId }, properties };
       stub.pages.set(page.id, page);
       stub.rows.get(sourceId)!.push(page);
       return response(page);
@@ -161,6 +164,7 @@ export function stubNotion(): Stub {
         if (!name) return response({ object: "error", status: 400, code: "validation_error" }, 400);
         page.properties[name] = { ...page.properties[name], ...stored(value) };
       }
+      page.last_edited_time = new Date().toISOString();
       return response(page);
     }
     if ((match = line.match(/^GET \/users\/([0-9a-f-]{36})$/))) {
@@ -171,6 +175,18 @@ export function stubNotion(): Stub {
     return response({ object: "error", status: 404, code: "object_not_found" }, 404);
   } as typeof fetch;
   return stub;
+}
+
+/** A row of the Chores database. Days are weekday names such as "Mon"; none means every day. */
+export function choreRow(input: { id: string; name: string; peopleNeeded?: number | null; active?: boolean; days?: string[]; area?: string }): any {
+  return { object: "page", id: input.id, url: `https://www.notion.so/${input.id.replaceAll("-", "")}`, last_edited_time: "2026-11-01T00:00:00.000Z", parent: { type: "data_source_id", data_source_id: ids.choresSource }, properties: {
+    Name: { id: "title", type: "title", title: [{ type: "text", plain_text: input.name, text: { content: input.name } }] },
+    Area: { id: "ar%3Aea", type: "select", select: input.area ? { name: input.area } : null },
+    Active: { id: "actv", type: "checkbox", checkbox: input.active ?? true },
+    "People needed": { id: "pndd", type: "number", number: input.peopleNeeded === undefined ? 1 : input.peopleNeeded },
+    Days: { id: "days", type: "multi_select", multi_select: (input.days ?? []).map((name) => ({ name })) },
+    Notes: { id: "note", type: "rich_text", rich_text: [] },
+  } };
 }
 
 /** Put rows into a database as Notion holds them. */

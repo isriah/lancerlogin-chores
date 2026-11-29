@@ -27,6 +27,44 @@
 :where([data-module="chores"]) .ch-summary dt { font-size: var(--text-small); font-weight: 750; }
 :where([data-module="chores"]) .ch-summary dd { margin: 0; font-size: var(--text-section-heading); font-weight: 800; line-height: 1.2; }
 
+/* Today's chores: the run card's lines, the assignments table and the Discord preview. */
+:where([data-module="chores"]) .ch-run { display: grid; gap: var(--space-2); margin: 0; }
+:where([data-module="chores"]) .ch-run > div { display: grid; grid-template-columns: 9rem minmax(0,1fr); gap: var(--space-3); align-items: baseline; }
+:where([data-module="chores"]) .ch-run dt { color: var(--ui-text-muted); font-size: var(--text-small); font-weight: 750; }
+:where([data-module="chores"]) .ch-run dd { margin: 0; }
+:where([data-module="chores"]) .ch-link-button { display: inline; min-height: 0; margin: 0; padding: 0; border: 0; color: color-mix(in srgb,var(--primary) 30%,var(--ui-text)); background: none; font: inherit; font-weight: 750; text-decoration: underline; text-underline-offset: var(--space-1); cursor: pointer; }
+:where([data-module="chores"]) .ch-link-button:focus-visible { outline: 3px solid var(--ui-focus); outline-offset: 2px; }
+:where([data-module="chores"]) .ch-inline-button { min-height: 0; margin-inline-start: var(--space-2); padding: var(--space-1) var(--space-3); vertical-align: baseline; }
+:where([data-module="chores"]) .ch-table td.ch-chore,:where([data-module="chores"]) .ch-table th.ch-chore { color: var(--ui-text); background: transparent; font-size: inherit; font-weight: 750; letter-spacing: normal; text-transform: none; }
+:where([data-module="chores"]) .ch-table tr.ch-group-start > * { border-top: 2px solid var(--ui-border); }
+:where([data-module="chores"]) .ch-table .ch-sub { display: block; color: var(--ui-text-muted); font-size: var(--text-small); font-weight: 400; }
+:where([data-module="chores"]) .ch-table td:last-child { text-align: right; }
+:where([data-module="chores"]) .ch-table .ch-muted { color: var(--ui-text-muted); }
+:where([data-module="chores"]) .ch-table s { color: var(--ui-text-muted); }
+:where([data-module="chores"]) .ch-mini-pill { display: inline-flex; margin-inline-start: var(--space-2); padding: 0 var(--space-2); border-radius: var(--radius-pill); font-size: var(--text-caption); font-weight: 800; vertical-align: middle; }
+:where([data-module="chores"]) .ch-discord { display: grid; gap: var(--space-1); margin: 0; padding: var(--space-3) var(--space-4); border-left: 4px solid #5865f2; border-radius: var(--radius-control); background: var(--ui-surface-subtle); font-size: var(--text-small); line-height: 1.7; overflow-wrap: anywhere; }
+:where([data-module="chores"]) .ch-discord .ch-mention { padding: 0 .2rem; border-radius: .25rem; color: color-mix(in srgb,#5865f2 55%,var(--ui-text)); background: rgba(88,101,242,.22); }
+
+/* Settings: the schedule fields and the label chips. */
+:where([data-module="chores"]) .ch-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-4); }
+:where([data-module="chores"]) .ch-fields > .ch-field { align-content: start; }
+:where([data-module="chores"]) .ch-field-error { margin: 0; color: var(--ui-error); font-weight: 700; }
+:where([data-module="chores"]) .ch-chips { min-height: 0; }
+:where([data-module="chores"]) .ch-chips .report-filter-chip-group { flex: 0 1 auto; }
+:where([data-module="chores"]) .ch-chips span.report-filter-chip { display: inline-flex; align-items: center; min-height: var(--control-min-block-size); padding: 0 var(--space-3); border: 1px solid var(--ui-border); border-right: 0; border-radius: var(--radius-control) 0 0 var(--radius-control); color: var(--ui-text); background: var(--ui-surface-subtle); font-weight: 700; }
+:where([data-module="chores"]) .ch-chips span.ch-chip-missing { border-style: dashed; color: var(--ui-error); }
+:where([data-module="chores"]) .ch-add { max-width: 22rem; }
+
+/* Dialogs. Core's backdrop sizes dialogs for wide forms; these are narrow. */
+:where([data-module="chores"]) .dialog-backdrop > .ch-dialog { display: grid; gap: var(--space-4); width: min(34rem,100%); padding: var(--space-5); }
+:where([data-module="chores"]) .ch-dialog h2,:where([data-module="chores"]) .ch-dialog p { margin: 0; }
+:where([data-module="chores"]) .ch-dialog h2:focus { outline: none; }
+:where([data-module="chores"]) .ch-dialog-form,:where([data-module="chores"]) .ch-radios { display: grid; gap: var(--space-4); min-width: 0; margin: 0; padding: 0; border: 0; }
+:where([data-module="chores"]) .ch-dialog .ch-choice { display: flex; align-items: flex-start; gap: var(--space-3); font-weight: 500; }
+:where([data-module="chores"]) .ch-dialog .ch-choice input { margin-top: .3rem; }
+:where([data-module="chores"]) .ch-block { display: block; }
+
 @media (max-width: 40rem) {
-  :where([data-module="chores"]) .ch-layout,:where([data-module="chores"]) .ch-summary { grid-template-columns: minmax(0,1fr); }
+  :where([data-module="chores"]) .ch-layout,:where([data-module="chores"]) .ch-summary,:where([data-module="chores"]) .ch-run > div,:where([data-module="chores"]) .ch-fields { grid-template-columns: minmax(0,1fr); }
+  :where([data-module="chores"]) .ch-run > div { gap: 0; }
 }

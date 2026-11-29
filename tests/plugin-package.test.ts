@@ -19,9 +19,9 @@ test("package.json, the manifest and plugin-release.json agree", () => {
   assert.equal(manifest.contractVersion, pkg.lancerlogin.contract);
   assert.equal(manifest.tablePrefix, pkg.lancerlogin.tablePrefix);
   assert.equal(pkg.name, `lancerlogin-module-${manifest.id}`);
-  assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.14 <3.0.0", "the first Core with people matching (listNotionPeopleAccounts)");
+  assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.15 <3.0.0", "with SDK 1.11.0 below; the published beta.15 has SDK 1.10.0, so the SDK range is what refuses it");
   assert.equal(release.core.tag, "v2.1.0-beta.14");
-  assert.equal(pkg.peerDependencies["@lancerlogin/module-sdk"], "^1.10.0", "services.notion, NotionBindingField and listNotionPeopleAccounts");
+  assert.equal(pkg.peerDependencies["@lancerlogin/module-sdk"], "^1.11.0", "listLabels, reportingStartDate and baselineModule");
   assert.equal(release.repository, "isriah/lancerlogin-chores");
   assert.match(release.core.commit, /^[0-9a-f]{40}$/);
   assert.equal(manifest.setup.version, 1, "Core cannot update an installed module's setup version, so raising it locks setup");
@@ -47,14 +47,15 @@ test("Notion: the two bindings with only the operations Chores calls, user looku
   }
 });
 
-test("the setup steps, routes and pages are declared and each has exactly one handler; no job until the picking engine", () => {
-  assert.deepEqual(manifest.jobs, []);
-  assert.deepEqual(Object.keys(api.jobs!), []);
+test("the setup steps, routes, pages, job and reports are declared and each has exactly one handler", () => {
+  assert.deepEqual(manifest.jobs, [{ id: "chores.run", interval: 300_000, label: "Chores: assign, deliver and sync" }]);
+  assert.deepEqual(Object.keys(api.jobs!), ["chores.run"]);
+  assert.deepEqual(Object.keys(api.reports!).sort(), manifest.reportDatasets.map((dataset) => dataset.id).sort());
   assert.deepEqual(manifest.setup.steps.map((step) => step.id), ["notion-connection", "person-write-check"]);
   assert.deepEqual(Object.keys(api.setup!.predicates).sort(), ["notion-connection", "person-write-check"]);
   assert.deepEqual(manifest.apiRoutes.map((route) => route.path), Object.keys(api.routes!));
   assert.deepEqual(manifest.settings, [{ label: "Chores", path: "/settings/chores" }]);
-  assert.deepEqual(manifest.navigation, []);
+  assert.deepEqual(manifest.navigation, [{ label: "Chores", path: "/chores" }]);
   assert.deepEqual(manifest.capabilities, [{ id: "chores.manage", label: "Manage Chores (sees who is checked in today)", operator: true }]);
 });
 
