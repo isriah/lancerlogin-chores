@@ -4,4 +4,5 @@ Every stable or beta release tag has a matching `vX.Y.Z.md` or `vX.Y.Z-beta.N.md
 
 List each release below as `- [vX.Y.Z](vX.Y.Z.md) - one-line summary`.
 
+- [v1.0.0](v1.0.0.md) - Chores assigns chores: fair picking, the replacement pass, the Chore log, Discord, the Chores page and Reports.
 - [v0.1.0](v0.1.0.md) - First release: Notion setup for Chores. It does not assign chores yet.
