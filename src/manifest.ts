@@ -12,13 +12,31 @@ const manifest = {
   available: true,
   dependencies: [],
   // Notion through Core's one connection (SDK 1.8.0). Core refuses anything not declared here. The token is saved in
-  // Settings > Integrations > Notion; an Admin chooses the database for each binding on the Chores setup page. Who is which
+  // Settings > Integrations > Notion; an Admin chooses the database for each binding on the Chores setup page and matches
+  // its columns there (SDK 1.12.0): Core stores the matches by Notion's IDs, so the columns may have any names. Who is which
   // Notion account comes from Core's people matching (SDK 1.10.0), so Chores has no People database. No email addresses.
   notion: {
     users: ["retrieve"],
     bindings: [
-      { id: "chores", label: "Chores database", reason: "The list of chores, how many people each needs and the days it runs. Read only.", required: true, kind: "data_source", operations: ["retrieve", "query"] },
-      { id: "log", label: "Chore log database", reason: "One row per person per chore per day. Chores adds and updates rows, and removes only its own test row.", required: true, kind: "data_source", operations: ["retrieve", "query", "pages.create", "pages.retrieve", "pages.update", "pages.trash"] },
+      { id: "chores", label: "Chores database", reason: "The list of chores, how many people each needs and the days it runs. Read only.", required: true, kind: "data_source", operations: ["retrieve", "query"], columns: [
+        { id: "name", label: "Name", types: ["title"], required: true, help: "The chore" },
+        { id: "area", label: "Area", types: ["select"], required: true, help: "Where in the shop", aliases: ["Location", "Zone"] },
+        { id: "active", label: "Active", types: ["checkbox"], required: true, help: "Unticked chores are never picked", aliases: ["Enabled", "In use"] },
+        { id: "peopleNeeded", label: "People needed", types: ["number"], required: true, help: "How many members it takes", aliases: ["People", "Headcount", "Crew size"] },
+        { id: "days", label: "Days", types: ["multi_select"], required: true, help: "The weekdays it runs", aliases: ["Weekdays", "Day"] },
+        { id: "notes", label: "Notes", types: ["rich_text"], required: true, help: "Shown with the chore", aliases: ["Description", "Instructions"] },
+      ] },
+      { id: "log", label: "Chore log database", reason: "One row per person per chore per day. Chores adds and updates rows, and removes only its own test row.", required: true, kind: "data_source", operations: ["retrieve", "query", "pages.create", "pages.retrieve", "pages.update", "pages.trash"], columns: [
+        { id: "name", label: "Name", types: ["title"], required: true, help: "The row's title" },
+        { id: "date", label: "Date", types: ["date"], required: true, help: "The day of the chore" },
+        { id: "chore", label: "Chore", types: ["relation"], required: true, help: "Must relate to the Chores database", relatesTo: "chores" },
+        { id: "person", label: "Person", types: ["people"], required: true, help: "Who is assigned", aliases: ["Assignee", "Member", "Who"] },
+        { id: "status", label: "Status", types: ["select"], required: true, help: "Chores writes the options below", options: [
+          { id: "assigned", label: "Assigned" }, { id: "replacement", label: "Replacement" }, { id: "reassigned", label: "Reassigned (not checked in)", aliases: ["Reassigned"] },
+        ] },
+        { id: "done", label: "Done", types: ["checkbox"], required: true, help: "Members tick it in Notion; Chores only reads it", aliases: ["Completed", "Finished"] },
+        { id: "assignedBy", label: "Assigned by", types: ["rich_text"], required: true, help: "Who or what made the assignment" },
+      ] },
     ],
   },
   // The label says what holding it reveals: Chores reads who is checked in today, without Attendance's own capability.

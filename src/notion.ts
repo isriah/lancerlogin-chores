@@ -4,10 +4,12 @@
 // decoded; `filter_properties` silently returns rows without the property; a page is created with properties only.
 //
 // Writes go only through the typed methods of ChoresNotion, and each checks its properties against an allow-list built from
-// the checked layout before anything reaches Core. Schema checks require only the listed properties and ignore any others
-// (such as a "Board column" formula), which are never written. The People database is Core's (SDK 1.10.0): Core keeps it in
+// the checked layout before anything reaches Core. The columns Chores needs are declared in the manifest, and the Admin
+// matches them to the database's own columns in Core's table (SDK 1.12.0), so they may have any names; Core reports a
+// column deleted or retyped in Notion. Other columns (such as a "Board column" formula) are ignored and never written. The People database is Core's (SDK 1.10.0): Core keeps it in
 // step with the roster and Chores reads the matches from Core, so Chores has no People binding and never writes People.
-import type { NotionService } from "@lancerlogin/module-sdk/api";
+import type { NotionColumnsCheck, NotionService } from "@lancerlogin/module-sdk/api";
+import manifest from "./manifest.ts";
 
 /** The bindings declared in the manifest's `notion.bindings`. */
 export const bindingIds = ["chores", "log"] as const;
@@ -32,22 +34,14 @@ export type SourceSchema<Field extends string> = {
   readonly databaseId: string; readonly dataSourceId: string; readonly name?: string; readonly properties: Readonly<Record<Field, PropertyMapping>>;
 };
 
-/**
- * The properties Chores needs in each database, by name and type. A missing one or a different type is refused when the
- * databases are verified; any other property (a formula such as "Board column", for example) is ignored and never written.
- */
-export const choresLayout = {
-  name: ["Name", "title"], area: ["Area", "select"], active: ["Active", "checkbox"], peopleNeeded: ["People needed", "number"],
-  days: ["Days", "multi_select"], notes: ["Notes", "rich_text"],
-} as const;
-export const logLayout = {
-  name: ["Name", "title"], date: ["Date", "date"], chore: ["Chore", "relation"], person: ["Person", "people"], status: ["Status", "select"],
-  done: ["Done", "checkbox"], assignedBy: ["Assigned by", "rich_text"],
-} as const;
+/** The columns Chores declared for each database in its manifest; Core matches them to the Admin's columns. */
+const declaredColumns = (binding: BindingId) => (manifest.notion.bindings.find((item) => item.id === binding)!.columns ?? []) as readonly { readonly id: string; readonly label: string; readonly options?: readonly { readonly id: string; readonly label: string }[] }[];
+export const choresFields = ["name", "area", "active", "peopleNeeded", "days", "notes"] as const;
+export const logFields = ["name", "date", "chore", "person", "status", "done", "assignedBy"] as const;
 export const logStatuses = ["Assigned", "Replacement", "Reassigned (not checked in)"] as const;
 
-export type ChoresField = keyof typeof choresLayout;
-export type LogField = keyof typeof logLayout;
+export type ChoresField = (typeof choresFields)[number];
+export type LogField = (typeof logFields)[number];
 export type LogStatus = (typeof logStatuses)[number];
 export type Schema = { readonly chores: SourceSchema<ChoresField>; readonly log: SourceSchema<LogField> };
 
@@ -84,32 +78,41 @@ export function validNotionUrl(value: unknown): string | undefined {
   } catch { return undefined; }
 }
 
-const sourceTitle = (source: Json): string => Array.isArray(source.title) ? source.title.map((part: Json) => String(part?.plain_text ?? "")).join("") : "";
 const named = (name: string) => name ? { name: name.trim().slice(0, 200) } : {};
 
-/** Find each listed property by name and type. Extra properties are allowed. Throws a schema error naming what is wrong. */
-export function mapSource<Field extends string>(label: string, layout: Readonly<Record<Field, readonly [string, string]>>, source: Json, databaseId: string, listedName = ""): SourceSchema<Field> {
+/**
+ * One database's layout from Core's column check: each field's Notion property ID and type, and for Status each option's
+ * Notion ID under the name Chores uses for it, whatever the option is called in Notion. Throws a schema error naming
+ * what the Admin needs to fix, from Core's own words.
+ */
+export function sourceSchema<Field extends string>(binding: BindingId, fields: readonly Field[], check: NotionColumnsCheck, databaseId: string, name = ""): SourceSchema<Field> {
+  const label = binding === "log" ? "Chore log" : "Chores database";
+  if (check.problems.length) throw new AppError(`${label}: ${check.messages.join(" ")} Match its columns on this page; nothing was changed.`, "schema");
+  const columns = declaredColumns(binding);
   const properties = {} as Record<Field, PropertyMapping>;
-  for (const [field, [name, type]] of Object.entries(layout) as [Field, readonly [string, string]][]) {
-    const property = source.properties?.[name];
-    if (!property || property.type !== type) throw new AppError(`${label}: the property "${name}" must exist with type ${type.replace("_", "-")}. Check the database; nothing was changed.`, "schema");
-    const options = property[type]?.options?.map((option: Json) => ({ id: String(option.id), name: String(option.name) })) as Choice[] | undefined;
-    properties[field] = { id: String(property.id), type, ...(options ? { options } : {}) };
+  for (const field of fields) {
+    const match = check.matches[field];
+    if (!match) throw new AppError(`${label}: match the ${columns.find((column) => column.id === field)?.label ?? field} column on this page.`, "schema");
+    const declaredOptions = columns.find((column) => column.id === field)?.options;
+    const options = declaredOptions?.flatMap((option) => { const found = match.options?.[option.id]; return found ? [{ id: found.id, name: option.label }] : []; });
+    properties[field] = { id: match.propertyId, type: match.type, ...(options ? { options } : {}) };
   }
-  return { databaseId, dataSourceId: String(source.id), ...named(listedName || sourceTitle(source)), properties };
+  return { databaseId, dataSourceId: String(check.source.id), ...named(name), properties };
 }
 
-export const mapChores = (source: Json, databaseId: string, listedName?: string) => mapSource("Chores database", choresLayout, source, databaseId, listedName);
-
-/** The Chore log needs its three Status options, and Chore must relate to the Chores database when Notion says where it points. */
-export function mapLog(source: Json, databaseId: string, choresDataSourceId: string, listedName?: string): SourceSchema<LogField> {
-  const schema = mapSource("Chore log", logLayout, source, databaseId, listedName);
-  const missing = logStatuses.filter((status) => !schema.properties.status.options?.some((option) => option.name === status));
-  if (missing.length) throw new AppError(`Chore log: add the Status option${missing.length > 1 ? "s" : ""} ${missing.map((name) => `"${name}"`).join(", ")} in Notion before connecting. Chores never creates options.`, "schema");
-  const relation = source.properties?.Chore?.relation ?? {};
-  const target = canonicalId(relation.data_source_id);
-  if (target && target !== canonicalId(choresDataSourceId)) throw new AppError("Chore log: the Chore property must relate to the Chores database.", "schema");
-  return schema;
+/**
+ * The property and option IDs Chores verified before Core matched columns (stored in `chores_notion`), for Core's first
+ * check of the same database, so a column renamed since then stays matched on upgrade. Nothing for another database.
+ */
+export function knownColumns(binding: BindingId, previous: Schema | undefined, dataSourceId: string) {
+  const source = previous?.[binding] as SourceSchema<string> | undefined;
+  if (!source || (canonicalId(source.dataSourceId) ?? source.dataSourceId) !== (canonicalId(dataSourceId) ?? dataSourceId)) return undefined;
+  const columns = declaredColumns(binding);
+  return Object.fromEntries(Object.entries(source.properties).map(([field, mapping]) => {
+    const declared = columns.find((column) => column.id === field)?.options;
+    const options = declared && Object.fromEntries(declared.flatMap((option) => { const found = mapping.options?.find((item) => item.name === option.label); return found ? [[option.id, found.id]] : []; }));
+    return [field, { propertyId: mapping.id, ...(options ? { options } : {}) }];
+  }));
 }
 
 /** The Status option to write, by its existing ID. A name that is not already an option is refused, never created. */
@@ -207,37 +210,23 @@ export class ChoresNotion {
   /** What a write to this page costs: one request, plus Core's page check unless Core returned the page in this invocation. */
   writeCost(id: string): number { return this.#known.has(canonicalId(id) ?? "") ? 1 : 2; }
 
-  /** The data source an Admin chose for a binding, read in full, or undefined when none is chosen (no request then). */
-  async source(binding: BindingId): Promise<{ readonly databaseId: string; readonly dataSourceId: string; readonly name: string; readonly source: Json } | undefined> {
-    const bound = await this.#call(0, () => this.#notion.binding(binding));
-    if (!bound) return undefined;
-    const source = await this.#call(1, () => this.#notion.dataSource(binding));
-    return { databaseId: bound.databaseId, dataSourceId: bound.dataSourceId, name: bound.name, source };
-  }
-
   /**
-   * Every bound database's layout, checked: two requests. Each failure names its binding, so the page can point at
-   * the right picker. An unbound required binding is refused before its request.
+   * Both databases' layouts from Core's column checks: two requests. Each failure names its binding, so the page can point
+   * at the right table. An unbound binding is refused before its request.
    */
-  async readSchema(): Promise<Schema> {
-    const tagged = <T>(binding: BindingId, work: () => T): T => {
-      try { return work(); } catch (error) { if (error instanceof AppError) (error as AppError & { field?: string }).field = binding; throw error; }
+  async readSchema(previous?: Schema): Promise<Schema> {
+    const read = async <Field extends string>(binding: BindingId, fields: readonly Field[]) => {
+      try {
+        const bound = await this.#call(0, () => this.#notion.binding(binding));
+        if (!bound) throw new AppError(`Choose the ${bindingLabel(binding)} database first.`, "notion_unbound");
+        const check = await this.#call(1, () => this.#notion.columns(binding, { known: knownColumns(binding, previous, bound.dataSourceId) }));
+        return sourceSchema(binding, fields, check, bound.databaseId, bound.name);
+      } catch (error) { if (error instanceof AppError) (error as AppError & { field?: string }).field = binding; throw error; }
     };
-    const read = async (binding: BindingId) => {
-      try { return await this.source(binding); }
-      catch (error) { if (error instanceof AppError) (error as AppError & { field?: string }).field = binding; throw error; }
-    };
-    const need = async (binding: BindingId) => {
-      const found = await read(binding);
-      if (!found) throw Object.assign(new AppError(`Choose the ${bindingLabel(binding)} database first.`, "notion_unbound"), { field: binding });
-      return found;
-    };
-    const chores = await need("chores");
-    const choresSchema = tagged("chores", () => mapChores(chores.source, chores.databaseId, chores.name));
-    const log = await need("log");
-    const logSchema = tagged("log", () => mapLog(log.source, log.databaseId, choresSchema.dataSourceId, log.name));
-    if ((canonicalId(choresSchema.dataSourceId) ?? choresSchema.dataSourceId) === (canonicalId(logSchema.dataSourceId) ?? logSchema.dataSourceId)) throw Object.assign(new AppError("The Chores database and the Chore log must be different Notion databases.", "schema"), { field: "log" });
-    return { chores: choresSchema, log: logSchema };
+    const chores = await read("chores", choresFields);
+    const log = await read("log", logFields);
+    if ((canonicalId(chores.dataSourceId) ?? chores.dataSourceId) === (canonicalId(log.dataSourceId) ?? log.dataSourceId)) throw Object.assign(new AppError("The Chores database and the Chore log must be different Notion databases.", "schema"), { field: "log" });
+    return { chores, log };
   }
 
   /**
