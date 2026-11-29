@@ -29,7 +29,8 @@ const deliveryDays = 7;
 const cronUnits = 6;
 
 const addDays = (date: string, days: number) => { const at = new Date(`${date}T12:00:00Z`); at.setUTCDate(at.getUTCDate() + days); return at.toISOString().slice(0, 10); };
-const title = (choreName: string, memberName: string | null) => `${choreName} – ${memberName ?? "Unfilled"}`.slice(0, 200);
+/** A Chore log row's title: chore, slot and date. No name: the Person property says who, and only for matched members. */
+const title = (choreName: string, slot: number, date: string) => `${choreName.slice(0, 180)} #${slot + 1} – ${date}`;
 
 /** The job handler. */
 export async function choresJob(context: JobContext): Promise<{ more?: boolean }> {
@@ -184,7 +185,7 @@ async function markEvent(db: Database, id: string, kind: string, from?: string):
 
 // ---------------------------------------------------------------- Notion
 
-type LogRow = { id: string; date: string; choreId: string; choreName: string; memberId: string | null; memberName: string | null; status: string; notionState: string; notionPageId: string | null };
+type LogRow = { id: string; date: string; choreId: string; choreName: string; slot: number; memberId: string | null; memberName: string | null; status: string; notionState: string; notionPageId: string | null };
 
 const failure = (error: unknown) => error instanceof AppError ? error : undefined;
 const refused = (code: string) => code === "notion_401" || code === "notion_403" || code === "notion_404";
@@ -205,7 +206,7 @@ async function notionError(db: Database, connection: ConnectionRow | null, error
 function logProperties(schema: Schema, row: LogRow, notionUserId: string | undefined) {
   const map = schema.log.properties;
   return {
-    [map.name.id]: { title: [{ type: "text", text: { content: title(row.choreName, row.memberName) } }] },
+    [map.name.id]: { title: [{ type: "text", text: { content: title(row.choreName, row.slot, row.date) } }] },
     [map.date.id]: { date: { start: row.date } },
     [map.chore.id]: { relation: [{ id: row.choreId }] },
     ...(notionUserId ? { [map.person.id]: { people: [{ object: "user", id: notionUserId }] } } : {}),
@@ -227,13 +228,13 @@ async function reconcile(db: Database, client: ChoresNotion, schema: Schema, dat
     if (id && !result?.in_trash && !result?.archived) found.set(name, [...(found.get(name) ?? []), id]);
   }
   const [waiting, adopted] = await Promise.all([
-    db.prepare("SELECT id,chore_name AS choreName,member_name AS memberName,notion_state AS notionState FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND notion_page_id IS NULL AND notion_state IN ('pending','uncertain') AND status IN ('assigned','replacement')").bind(installationId, date).all<{ id: string; choreName: string; memberName: string | null; notionState: string }>(),
+    db.prepare("SELECT id,chore_name AS choreName,slot,notion_state AS notionState FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND notion_page_id IS NULL AND notion_state IN ('pending','uncertain') AND status IN ('assigned','replacement')").bind(installationId, date).all<{ id: string; choreName: string; slot: number; notionState: string }>(),
     db.prepare("SELECT notion_page_id AS pageId FROM chores_assignments WHERE installation_id=? AND run_date=? AND notion_page_id IS NOT NULL").bind(installationId, date).all<{ pageId: string }>(),
   ]);
   const taken = new Set((adopted.results ?? []).map((row) => canonicalId(row.pageId)));
   const statements: Statement[] = [];
   for (const row of waiting.results ?? []) {
-    const match = (found.get(title(row.choreName, row.memberName)) ?? []).find((id) => !taken.has(id));
+    const match = (found.get(title(row.choreName, row.slot, date)) ?? []).find((id) => !taken.has(id));
     if (match) { taken.add(match); statements.push(db.prepare("UPDATE chores_assignments SET notion_page_id=?,notion_state='created',updated_ms=? WHERE installation_id=? AND id=?").bind(match, now, installationId, row.id)); }
     // A complete read that does not have an uncertain row means Notion did not make it: create it again.
     else if (row.notionState === "uncertain" && !page.next) statements.push(db.prepare("UPDATE chores_assignments SET notion_state='pending',updated_ms=? WHERE installation_id=? AND id=? AND notion_state='uncertain'").bind(now, installationId, row.id));
@@ -247,7 +248,7 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
   const [planned, uncertain, work] = await Promise.all([
     db.prepare("SELECT run_date AS date,pass FROM chores_runs WHERE installation_id=? AND dry_run=0 AND status='planned' AND run_date>=? ORDER BY run_date,pass").bind(installationId, since).first<{ date: string; pass: string }>(),
     db.prepare("SELECT run_date AS date FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='uncertain' AND run_date>=? ORDER BY run_date LIMIT 1").bind(installationId, since).first<{ date: string }>(),
-    db.prepare("SELECT id,run_date AS date,chore_page_id AS choreId,chore_name AS choreName,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,notion_page_id AS notionPageId FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='pending' AND run_date>=? AND attempts<5 ORDER BY run_date,CASE status WHEN 'reassigned' THEN 1 ELSE 0 END,chore_name COLLATE NOCASE,slot LIMIT 1").bind(installationId, since).first<LogRow>(),
+    db.prepare("SELECT id,run_date AS date,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,notion_page_id AS notionPageId FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='pending' AND run_date>=? AND attempts<5 ORDER BY run_date,CASE status WHEN 'reassigned' THEN 1 ELSE 0 END,chore_name COLLATE NOCASE,slot LIMIT 1").bind(installationId, since).first<LogRow>(),
   ]);
   try {
     // A pass's first Notion step reads the day's log, then the pass is delivering.

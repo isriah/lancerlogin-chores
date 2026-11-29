@@ -2,13 +2,14 @@
 
 A LancerLogin module plugin that assigns rotating shop chores to the members checked in at a meeting, records them in Notion and announces them in Discord.
 
-**Status: v0.1.0, an early release.** This first part sets up Notion: the Chores and Chore log databases and the Person-write check. It does not assign chores yet: picking chores, the Chore log rows, Discord and the Today's chores page come next.
+**Status: v1 in development.** Chores picks members for the day's chores at each required meeting, replaces anyone who hasn't checked in by the replacement time, records the assignments in the Notion Chore log and announces them in Discord. Admins and Operators follow the day on **Today's chores**; Reports list assignments and each member's chore days.
 
-**Needs Core's Notion connection and people matching: module SDK 1.10.0 or later.** Chores keeps no Notion token of its own. Core saves it in **Settings > Integrations > Notion** and sends every Notion request; Chores names one of its bindings, the databases an Admin chooses for it. Which member is which Notion account is Core's too: Core keeps the Notion People database in step with the roster, and Chores reads the matches from Core.
+**Needs module SDK 1.11.0 or later** (`listLabels`, `reportingStartDate`, `baselineModule`), and Core's Notion connection and people matching. Chores keeps no Notion token of its own. Core saves it in **Settings > Integrations > Notion** and sends every Notion request; Chores names one of its bindings, the databases an Admin chooses for it. Which member is which Notion account is Core's too: Core keeps the Notion People database in step with the roster, and Chores reads the matches from Core.
 
 | Plugin | LancerLogin Core | Module SDK | Module contract |
 | --- | --- | --- | --- |
 | 0.1.x | `>=2.1.0-beta.14 <3.0.0` | `^1.10.0` | 1 |
+| next | `>=2.1.0-beta.15 <3.0.0` | `^1.11.0` | 1 |
 
 ## Notion
 
@@ -47,7 +48,11 @@ The roster includes minors. Chores sends Notion only chore, date, person and sta
 
 ## Limits
 
-This release has no background job. The `chores.run` job arrives with the picking engine.
+- **One job, `chores.run`, every 5 minutes.** A pass can start up to 5 minutes after its time.
+- **Fair picking counts from Attendance's reporting start date** (Settings > Attendance > Configuration); blank means all history. Chores has no season date of its own.
+- **Only required meetings get chores.** A day without one is skipped.
+- **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's log.
+- **Members without a Notion match are still assigned**, with Person left empty; Today's chores lists them.
 
 ## Development
 

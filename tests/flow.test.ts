@@ -156,7 +156,9 @@ test("a Chore log row Notion already has is adopted, not made twice", () => day(
   await h.drain();
   assert.equal(logRows(notion).length, before, "no second row");
   assert.equal(live(h, today)[0]!.notionState, "created");
-  assert.ok(logRows(notion).some((page: any) => titleOf(page).startsWith(`${row.choreName} – `)));
+  assert.ok(logRows(notion).some((page: any) => titleOf(page) === `${row.choreName} #${row.slot + 1} – ${today}`));
+  // No member names in the Chore log: Person says who.
+  assert.ok(logRows(notion).every((page: any) => !/Test Student/.test(titleOf(page))));
 }));
 
 test("dry-run plans and shows the day but writes nothing to Notion and posts nothing", () => day(async (h, notion, today) => {
