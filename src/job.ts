@@ -253,8 +253,8 @@ async function reconcile(db: Database, client: ChoresNotion, schema: Schema, dat
     if (id && !result?.in_trash && !result?.archived) found.set(name, [...(found.get(name) ?? []), { id, chores }]);
   }
   const [waiting, adopted] = await Promise.all([
-    db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,status,notion_state AS notionState FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND notion_page_id IS NULL AND (notion_state IN ('pending','uncertain') AND status IN ('assigned','replacement') OR notion_state='uncertain' AND status='reassigned') ORDER BY created_ms,id")
-      .bind(installationId, date).all<{ id: string; choreId: string; choreName: string; slot: number; status: string; notionState: string }>(),
+    db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,status,notion_state AS notionState,updated_ms AS updatedMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND notion_page_id IS NULL AND (notion_state IN ('pending','uncertain') AND status IN ('assigned','replacement') OR notion_state='uncertain' AND status='reassigned') ORDER BY created_ms,id")
+      .bind(installationId, date).all<{ id: string; choreId: string; choreName: string; slot: number; status: string; notionState: string; updatedMs: number }>(),
     db.prepare("SELECT notion_page_id AS pageId FROM chores_assignments WHERE installation_id=? AND run_date=? AND notion_page_id IS NOT NULL").bind(installationId, date).all<{ pageId: string }>(),
   ]);
   const taken = new Set((adopted.results ?? []).map((row) => canonicalId(row.pageId)));
@@ -267,7 +267,7 @@ async function reconcile(db: Database, client: ChoresNotion, schema: Schema, dat
       taken.add(match.id);
       // A retired holder's row still says Assigned: queue its Status update.
       statements.push(db.prepare("UPDATE chores_assignments SET notion_page_id=?,notion_state=?,updated_ms=? WHERE installation_id=? AND id=?").bind(match.id, retired ? "pending" : "created", now, installationId, row.id));
-    } else if (row.notionState === "uncertain" && !page.next) {
+    } else if (row.notionState === "uncertain" && !page.next && row.updatedMs <= now - settleMs) {
       // A complete read without it means Notion did not make it: create it again, or, for a retired holder, nothing to do.
       statements.push(db.prepare("UPDATE chores_assignments SET notion_state=?,updated_ms=? WHERE installation_id=? AND id=? AND notion_state='uncertain'").bind(retired ? "skipped" : "pending", now, installationId, row.id));
     }
