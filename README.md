@@ -23,10 +23,10 @@ It also looks up one workspace user (`users: ["retrieve"]`) for the Person-write
 
 Core's Notion connection needs these of Notion's five capabilities: **Read content**, **Insert content**, **Update content** and **Read user information** (without email addresses). It does not use Insert comments.
 
-Each database needs the properties below, by name and type. Other properties, such as a formula for the exit TV, are allowed and never written.
+Each database needs the columns below, of these types. They can have any names: when you choose each database, Core's table matches them to your columns, guesses from names like these, and can create a missing column or Status option for you (LancerLogin Core 2.1.0-beta.15 or later). Other columns, such as a formula for the exit TV, are allowed and never written.
 
 - **Chores:** Name (title), Area (select), Active (checkbox), People needed (number), Days (multi-select), Notes (rich text).
-- **Chore log:** Name (title), Date (date), Chore (relation to Chores), Person (people), Status (select with the options Assigned, Replacement and Reassigned (not checked in); Chores never creates options), Done (checkbox, ticked by members, never written by Chores), Assigned by (rich text).
+- **Chore log:** Name (title), Date (date), Chore (relation to the Chores database), Person (people), Status (select with options for Assigned, Replacement and Reassigned (not checked in)), Done (checkbox, ticked by members, never written by Chores), Assigned by (rich text).
 
 ### People
 
@@ -35,7 +35,7 @@ Chores has no People database of its own. Core's people matching (**Settings > I
 ## Setup
 
 1. Save the Notion token in **Settings > Integrations > Notion**, share the Chores and Chore log databases with that connection in Notion, and set up people matching there (the People database).
-2. On the Chores setup screen, choose the database for each binding and select **Verify databases**.
+2. On the Chores setup screen, paste each database's link, choose **Read columns**, check the matches and choose **Save**. Chores verifies both databases as soon as both are saved.
 3. Run the **Person-write check**: Chores adds one "TEST – Person write check – date" row to the Chore log with Person set to an account you choose from Core's copy of People, reads it back and moves only that row to Notion's trash. Notion notifies that person, so use a test account that has agreed to it.
 4. In **Settings > Modules > Chores**, turn Chores on. It starts in dry-run, which reads Notion and counts what it would change but writes nothing.
 

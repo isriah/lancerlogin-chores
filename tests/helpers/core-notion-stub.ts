@@ -28,6 +28,8 @@ export type CoreNotionState = {
   deliveryPausedUntil: number | null;
   /** Refusals Core would write to its audit log. */
   outOfScope: { binding: string; operation: string }[];
+  /** Column matches an Admin saved in Core's table (SDK 1.12.0), by binding. Without one, Core matches exact names. */
+  matches: Map<string, Record<string, { propertyId: string; name?: string; type?: string; options?: Record<string, { id: string; name: string }> }>>;
 };
 export type Cost = { d1: number; external: number; notion: number };
 
@@ -61,8 +63,9 @@ async function send(token: string, path: string, method = "GET", body?: unknown,
 }
 
 export function createCoreNotion() {
-  const state: CoreNotionState = { connection: null, bindings: new Map(), pausedUntilMs: 0, deliveryPausedUntil: null, outOfScope: [] };
-  const declared = (manifest as any).notion as { users?: string[]; bindings: { id: string; required: boolean; operations: string[] }[] };
+  const state: CoreNotionState = { connection: null, bindings: new Map(), pausedUntilMs: 0, deliveryPausedUntil: null, outOfScope: [], matches: new Map() };
+  type Column = { id: string; label: string; types: string[]; required: boolean; relatesTo?: string; options?: { id: string; label: string }[] };
+  const declared = (manifest as any).notion as { users?: string[]; bindings: { id: string; required: boolean; operations: string[]; columns?: Column[] }[] };
 
   /** Core's connection, as an Admin saving a token in Settings > Integrations > Notion leaves it. */
   function connect(token = testToken) { state.connection = { token, enabled: true, readable: true }; }
@@ -123,6 +126,39 @@ export function createCoreNotion() {
       },
       async binding(id: string) { declaredBinding(id); load(); const row = state.bindings.get(id); return row ? { id, ...row } : undefined; },
       async dataSource(id: string) { const row = bound(id, "retrieve"); return withoutEmails(await request(`/data_sources/${row.dataSourceId}`)); },
+      /**
+       * Core's column check (SDK 1.12.0), simplified: the saved matches by property and option ID, else exact names; each
+       * problem on one column or option. Core's own messages differ; the codes are Core's.
+       */
+      async columns(id: string) {
+        const columns = declared.bindings.find((item) => item.id === id)?.columns;
+        if (!columns) throw refusal("notion_not_declared", 403);
+        const row = bound(id, "retrieve");
+        const source = withoutEmails(await request(`/data_sources/${row.dataSourceId}`));
+        const properties = Object.entries(source.properties ?? {}).map(([name, property]: [string, any]) => ({ id: String(property.id), name: String(property.name ?? name), type: String(property.type), options: property[property.type]?.options as { id: string; name: string }[] | undefined, relationTo: property.type === "relation" ? property.relation?.data_source_id : undefined }));
+        const saved = state.matches.get(id);
+        const matches: Record<string, unknown> = {}; const problems: { column: string; option?: string; code: string }[] = [];
+        for (const column of columns) {
+          const want = saved?.[column.id];
+          const property = want ? properties.find((item) => item.id === want.propertyId) : properties.find((item) => item.name === column.label && column.types.includes(item.type));
+          if (!property) { if (want) problems.push({ column: column.id, code: "missing" }); else if (column.required) problems.push({ column: column.id, code: "unmatched" }); continue; }
+          if (!column.types.includes(property.type)) { problems.push({ column: column.id, code: "type" }); continue; }
+          const target = column.relatesTo ? state.bindings.get(column.relatesTo)?.dataSourceId : undefined;
+          if (target && property.relationTo && format(property.relationTo) !== format(target)) { problems.push({ column: column.id, code: "relation" }); continue; }
+          let options: Record<string, { id: string; name: string }> | undefined;
+          if (column.options) {
+            options = {};
+            for (const option of column.options) {
+              const optionId = want?.options?.[option.id]?.id;
+              const found = (property.options ?? []).find((item) => optionId ? item.id === optionId : item.name === option.label);
+              if (found) options[option.id] = { id: found.id, name: found.name }; else problems.push({ column: column.id, option: option.id, code: optionId ? "option_missing" : "option_unmatched" });
+            }
+          }
+          matches[column.id] = { propertyId: property.id, name: property.name, type: property.type, ...(options ? { options } : {}) };
+        }
+        return { matches, problems, messages: problems.map((problem) => `${column(problem.column)}: ${problem.code}${problem.option ? ` (${problem.option})` : ""}.`), source };
+        function column(columnId: string) { return columns!.find((item) => item.id === columnId)?.label ?? columnId; }
+      },
       async query(id: string, query: { filter?: unknown; sorts?: unknown[]; pageSize?: number; cursor?: string } = {}) {
         const row = bound(id, "query");
         if (Object.keys(query).some((key) => !["filter", "sorts", "pageSize", "cursor"].includes(key))) throw new CoreHttpError(400, "A Notion query takes only filter, sorts, pageSize and cursor");

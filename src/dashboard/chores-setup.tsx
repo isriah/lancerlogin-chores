@@ -1,7 +1,8 @@
 // The setup screen and its two cards: the Notion databases (step 1) and the Person-write check (step 2). The token lives in
-// Core (Settings > Integrations > Notion); step 1 places Core's picker for each binding and verifies the chosen databases'
-// layouts. The settings page reuses both cards.
-import { useEffect, useId, useState } from "react";
+// Core (Settings > Integrations > Notion); step 1 places Core's picker for each binding, where the Admin matches each
+// database's columns (Core SDK 1.12.0), and verifies the databases as soon as both are matched. The settings page reuses
+// both cards.
+import { useEffect, useId, useRef, useState } from "react";
 import { NotionBindingField, type DashboardSetupProps } from "@lancerlogin/module-sdk/dashboard";
 import { errorText, recordSetupStep, request, setupRoute } from "./chores-http.ts";
 import { bindingGuide, connected, formatDateTime, integrationsLabel, integrationsPath, neededCapabilities, problemText, settingsPath, setupNotes, writeCheckPassed, writeCheckText, type PeopleAccount, type SetupStatus } from "./chores-model.ts";
@@ -21,7 +22,7 @@ export function useSetupStatus() {
   return { status, setStatus, error, loading, load };
 }
 
-/** Step 1: Core's connection, a picker per binding, and Verify. */
+/** Step 1: Core's connection and a picker per binding; verified by itself once both databases' columns are matched. */
 export function DatabasesCard({ status, onStatus, onVerified, heading = "step" }: { status: SetupStatus; onStatus: (status: SetupStatus) => void; onVerified?: () => Promise<void> | void; heading?: "step" | "card" }) {
   const ids = useId();
   const [busy, setBusy] = useState(false);
@@ -30,10 +31,22 @@ export function DatabasesCard({ status, onStatus, onVerified, heading = "step" }
   const ok = connected(status);
   const problem = problemText(status);
   const canVerify = status.core.connected && Boolean(status.bindings.chores && status.bindings.log);
+  // Whether Core reports each database's columns matched. Core says so from SDK 1.12.0; before that it stays unknown and
+  // the Verify button below is the way to check.
+  const [matched, setMatched] = useState<Partial<Record<string, boolean>>>({});
+  const tried = useRef("");
 
   async function reload() {
     try { onStatus(await request<SetupStatus>(`${setupRoute}/status`)); } catch (caught) { setError(errorText(caught, "Chores setup could not be loaded.")); }
   }
+  // Both databases matched and Chores has not checked these: check them now, once for each change in Core.
+  const needsCheck = canVerify && (status.problem === "not_verified" || status.problem === "notion_schema_changed");
+  const readyKey = `${status.bindings.chores?.databaseId ?? ""}:${status.bindings.log?.databaseId ?? ""}:${matched.chores}:${matched.log}`;
+  useEffect(() => {
+    if (!needsCheck || !matched.chores || !matched.log || busy || tried.current === readyKey) return;
+    tried.current = readyKey;
+    void verify();
+  }, [needsCheck, readyKey, busy]);
   async function verify() {
     if (busy) return;
     setBusy(true); setError(""); setResult(undefined);
@@ -56,17 +69,16 @@ export function DatabasesCard({ status, onStatus, onVerified, heading = "step" }
     <p className="field-help ch-notice">Chores uses Core's Notion connection. The token is saved in Core, never on this page: <a href={integrationsPath}>open {integrationsLabel}</a>. The connection needs these capabilities: {neededCapabilities.join(", ")}.</p>
     {status.core.connected && <div className="ch-stack">
       {bindingGuide.map((binding) => <div className="ch-binding" key={binding.id}>
-        <NotionBindingField moduleId="chores" bindingId={binding.id} onChanged={(bound) => { if (bound !== Boolean(status.bindings[binding.id])) void reload(); }} />
-        <details className="settings-disclosure">
-          <summary>What the {binding.label} needs</summary>
-          <ul className="ch-layout">{binding.layout.map(([field, kind]) => <li key={field}><strong>{field}</strong>: {kind}</li>)}</ul>
-        </details>
+        <NotionBindingField moduleId="chores" bindingId={binding.id} onChanged={(bound: boolean, ready?: boolean) => {
+          setMatched((current) => current[binding.id] === ready ? current : { ...current, [binding.id]: ready });
+          if (bound !== Boolean(status.bindings[binding.id])) void reload();
+        }} />
       </div>)}
-      <p className="field-help ch-notice">Other properties, such as a formula for the exit TV, are allowed. Chores never writes them.</p>
+      <p className="field-help ch-notice">Columns can have any names: match them in each table. Other columns, such as a formula for the exit TV, are allowed. Chores never writes them.</p>
     </div>}
     {status.verifiedMs && <p className="field-help ch-notice">Last verified {formatDateTime(status.verifiedMs)}.</p>}
     {error && <Notice notice={{ tone: "error", content: error }} focusKey={error} />}
-    <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy || !canVerify} onClick={() => void verify()}>{busy ? "Verifying..." : ok ? "Verify again" : "Verify databases"}</button></div>
+    {(!ok || busy) && <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy || !canVerify} onClick={() => void verify()}>{busy ? "Verifying..." : "Verify databases"}</button></div>}
   </section>;
 }
 

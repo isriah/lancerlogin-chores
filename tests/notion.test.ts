@@ -2,40 +2,65 @@
 import "./helpers/sdk-hooks.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AppError, ChoresNotion, assertWritable, logWritable, mapChores, mapLog, notionFailure, type Schema } from "../src/notion.ts";
-import { CoreHttpError, CoreNotionError, createCoreNotion, type Cost } from "./helpers/core-notion-stub.ts";
-import { choresSource, ids, logSource, stubNotion } from "./helpers/notion-stub.ts";
+import { AppError, ChoresNotion, assertWritable, logWritable, notionFailure, statusValue, type Schema } from "../src/notion.ts";
+import { CoreHttpError, CoreNotionError, createCoreNotion, type Cost, type CoreNotion } from "./helpers/core-notion-stub.ts";
+import { ids, stubNotion, type Stub } from "./helpers/notion-stub.ts";
 
-const schema = (): Schema => ({
-  chores: mapChores(choresSource(), ids.choresDatabase),
-  log: mapLog(logSource(), ids.logDatabase, ids.choresSource),
+/** Both databases bound in Core, and a client for one invocation. */
+function bound(core: CoreNotion = createCoreNotion()) {
+  core.connect();
+  core.bind("chores", { databaseId: ids.choresDatabase, dataSourceId: ids.choresSource, name: "Test Chores" });
+  core.bind("log", { databaseId: ids.logDatabase, dataSourceId: ids.logSource, name: "Test Chore log" });
+  const cost: Cost = { d1: 0, external: 0, notion: 0 };
+  return { core, cost, client: new ChoresNotion(core.service(cost) as any) };
+}
+async function withNotion<T>(work: (notion: Stub) => Promise<T>): Promise<T> {
+  const notion = stubNotion();
+  try { return await work(notion); } finally { notion.restore(); }
+}
+const schema = () => withNotion(() => bound().client.readSchema());
+
+test("the layout comes from Core's column matches: two requests, and extra columns such as the Board column formula are ignored", () => withNotion(async (notion) => {
+  const { client, cost } = bound();
+  const read = await client.readSchema();
+  assert.equal(cost.notion, 2);
+  assert.deepEqual(Object.keys(read.log.properties).sort(), ["assignedBy", "chore", "date", "done", "name", "person", "status"]);
+  assert.equal(read.chores.properties.days.type, "multi_select");
+  assert.equal(read.log.name, "Test Chore log");
+  assert.ok(notion.sources.get(ids.logSource).properties["Board column"], "the fixture has the extra formula");
+}));
+
+test("columns and Status options an Admin matched under other names are used by their Notion IDs", () => withNotion(async (notion) => {
+  const log = notion.sources.get(ids.logSource);
+  log.properties.Assignee = log.properties.Person; delete log.properties.Person;
+  const status = log.properties.Status.select.options as { id: string; name: string }[];
+  const assigned = status.find((option) => option.name === "Assigned")!; assigned.name = "Picked";
+  const { core, client } = bound();
+  core.state.matches.set("log", {
+    name: { propertyId: "title" }, date: { propertyId: "date" }, chore: { propertyId: "chor" }, person: { propertyId: "pe%3Ars" }, done: { propertyId: "done" }, assignedBy: { propertyId: "asby" },
+    status: { propertyId: "stat", options: Object.fromEntries([["assigned", "Picked"], ["replacement", "Replacement"], ["reassigned", "Reassigned (not checked in)"]].map(([id, name]) => [id, { id: status.find((option) => option.name === name)!.id, name }])) },
+  });
+  const read = await client.readSchema();
+  assert.equal(read.log.properties.person.id, "pe%3Ars");
+  assert.deepEqual(statusValue(read, "Assigned"), { select: { id: assigned.id } }, "Chores' Assigned is the option now called Picked");
+}));
+
+test("a problem Core reports stops the read and names the binding: a retyped column, a missing Status option, a relation elsewhere", async () => {
+  const refused = async (change: (notion: Stub) => void, field: string, pattern: RegExp) => withNotion(async (notion) => {
+    change(notion);
+    await assert.rejects(bound().client.readSchema(), (error: AppError & { field?: string }) => error.code === "schema" && error.field === field && pattern.test(error.message));
+  });
+  await refused((notion) => { notion.sources.get(ids.choresSource).properties["People needed"] = { id: "pndd", type: "rich_text", rich_text: {} }; }, "chores", /Chores database: People needed/);
+  await refused((notion) => { notion.sources.get(ids.logSource).properties.Status.select.options.pop(); }, "log", /Chore log: Status: option_unmatched \(reassigned\)/);
+  await refused((notion) => { notion.sources.get(ids.logSource).properties.Chore.relation.data_source_id = ids.otherSource; }, "log", /Chore: relation/);
+  await withNotion(async () => {
+    const { core, client } = bound(); core.state.bindings.delete("log");
+    await assert.rejects(client.readSchema(), (error: AppError & { field?: string }) => error.code === "notion_unbound" && error.field === "log");
+  });
 });
 
-test("schema checks require only the listed properties: an extra Board column formula and other extras are allowed", () => {
-  const log = logSource();
-  assert.ok(log.properties["Board column"], "the fixture has the extra formula");
-  const mapped = mapLog(log, ids.logDatabase, ids.choresSource);
-  assert.deepEqual(Object.keys(mapped.properties).sort(), ["assignedBy", "chore", "date", "done", "name", "person", "status"]);
-  // Any number of extra properties, of any type, anywhere.
-  const chores = choresSource();
-  chores.properties["Photo"] = { id: "phot", type: "files", files: {} };
-  assert.equal(mapChores(chores, ids.choresDatabase).properties.days.type, "multi_select");
-});
-
-test("schema checks refuse a missing or retyped property, a missing Status option and a Chore relation to another database", () => {
-  const chores = choresSource();
-  chores.properties["People needed"] = { id: "pndd", type: "rich_text", rich_text: {} };
-  assert.throws(() => mapChores(chores, ids.choresDatabase), (error: AppError) => error.code === "schema" && /People needed/.test(error.message));
-  const log = logSource();
-  log.properties.Status.select.options.pop();
-  assert.throws(() => mapLog(log, ids.logDatabase, ids.choresSource), (error: AppError) => error.code === "schema" && /Reassigned \(not checked in\)/.test(error.message));
-  const related = logSource();
-  related.properties.Chore.relation.data_source_id = ids.otherSource;
-  assert.throws(() => mapLog(related, ids.logDatabase, ids.choresSource), (error: AppError) => error.code === "schema" && /relate/.test(error.message));
-});
-
-test("Chore log writes are limited to the listed properties: Done is read only, and the Board column formula is never written", () => {
-  const s = schema();
+test("Chore log writes are limited to the listed properties: Done is read only, and the Board column formula is never written", async () => {
+  const s: Schema = await schema();
   assert.ok(!(logWritable as readonly string[]).includes("done"));
   assertWritable(s, { title: {}, date: {}, chor: {}, "pe%3Ars": {}, stat: {}, asby: {} });
   assertWritable(s, { "pe:rs": {} });
@@ -47,14 +72,10 @@ test("Chore log writes are limited to the listed properties: Done is read only, 
 test("a write outside the allow-list is refused before anything reaches Core or Notion", async () => {
   const notion = stubNotion();
   try {
-    const core = createCoreNotion();
-    core.connect();
-    core.bind("log", { databaseId: ids.logDatabase, dataSourceId: ids.logSource, name: "Test Chore log" });
-    const cost: Cost = { d1: 0, external: 0, notion: 0 };
-    const client = new ChoresNotion(core.service(cost) as any);
-    const s = schema();
+    const { client, cost } = bound();
+    const s = await client.readSchema(); const before = notion.calls.length; cost.notion = 0;
     await assert.rejects(client.createLogRow(s, { done: { checkbox: true } }), (error: AppError) => error.code === "write_not_allowed");
-    assert.equal(notion.calls.length, 0);
+    assert.equal(notion.calls.length, before);
     assert.equal(cost.notion, 0);
   } finally { notion.restore(); }
 });

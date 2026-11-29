@@ -19,9 +19,9 @@ test("package.json, the manifest and plugin-release.json agree", () => {
   assert.equal(manifest.contractVersion, pkg.lancerlogin.contract);
   assert.equal(manifest.tablePrefix, pkg.lancerlogin.tablePrefix);
   assert.equal(pkg.name, `lancerlogin-module-${manifest.id}`);
-  assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.14 <3.0.0", "the first Core with people matching (listNotionPeopleAccounts)");
+  assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.15 <3.0.0", "the first Core with Notion column matching (SDK 1.12.0)");
   assert.equal(release.core.tag, "v2.1.0-beta.14");
-  assert.equal(pkg.peerDependencies["@lancerlogin/module-sdk"], "^1.10.0", "services.notion, NotionBindingField and listNotionPeopleAccounts");
+  assert.equal(pkg.peerDependencies["@lancerlogin/module-sdk"], "^1.12.0", "services.notion with columns(), NotionBindingField and listNotionPeopleAccounts");
   assert.equal(release.repository, "isriah/lancerlogin-chores");
   assert.match(release.core.commit, /^[0-9a-f]{40}$/);
   assert.equal(manifest.setup.version, 1, "Core cannot update an installed module's setup version, so raising it locks setup");
