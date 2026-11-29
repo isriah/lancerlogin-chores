@@ -2,7 +2,7 @@
 
 A LancerLogin module plugin that assigns rotating shop chores to the members checked in at a meeting, records them in Notion and announces them in Discord.
 
-**Status: in development (0.1.0, not released).** This first part sets up Notion: the Chores and Chore log databases and the Person-write check. Picking chores, the Chore log rows, Discord and the Today's chores page come next.
+**Status: v0.1.0, an early release.** This first part sets up Notion: the Chores and Chore log databases and the Person-write check. It does not assign chores yet: picking chores, the Chore log rows, Discord and the Today's chores page come next.
 
 **Needs Core's Notion connection and people matching: module SDK 1.10.0 or later.** Chores keeps no Notion token of its own. Core saves it in **Settings > Integrations > Notion** and sends every Notion request; Chores names one of its bindings, the databases an Admin chooses for it. Which member is which Notion account is Core's too: Core keeps the Notion People database in step with the roster, and Chores reads the matches from Core.
 
