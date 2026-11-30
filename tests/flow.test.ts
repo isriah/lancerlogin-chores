@@ -1,5 +1,5 @@
 // A chores day end to end through the routes and the job: settings, the assignment pass, Chore log rows, the Discord post,
-// the replacement pass, a hand reassignment, the Done copy and dry-run. Core's projections are stand-in fixtures; Notion and
+// the replacement pass, a hand reassignment, the Done copy and Preview chores. Core's projections are stand-in fixtures; Notion and
 // Discord are stubs. Every member is synthetic ("Test Student A", @example.test).
 import "./helpers/sdk-hooks.ts";
 import test from "node:test";

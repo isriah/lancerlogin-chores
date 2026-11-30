@@ -80,11 +80,10 @@ const passView = (run: RunRow | undefined, rows: readonly AssignmentRow[]) => {
 /** The whole Today's chores state for one day. */
 export async function todayView(context: AdminRouteContext, db: Database, now: number, given?: Day) {
   const day = given ?? await loadDay(db, now);
-  const dryRun = day.settings.dryRun;
   const [runs, rows, people, connection, gates] = await Promise.all([
-    db.prepare("SELECT pass,status,trigger,created_ms AS createdMs,skip_reason AS skipReason,shortfall,discord_state AS discordState,discord_message_id AS discordMessageId,updated_ms AS updatedMs FROM chores_runs WHERE installation_id=? AND run_date=? AND dry_run=?").bind(installationId, day.date, dryRun ? 1 : 0).all<RunRow>(),
-    db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,done,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot,created_ms")
-      .bind(installationId, day.date, dryRun ? 1 : 0).all<AssignmentRow>(),
+    db.prepare("SELECT pass,status,trigger,created_ms AS createdMs,skip_reason AS skipReason,shortfall,discord_state AS discordState,discord_message_id AS discordMessageId,updated_ms AS updatedMs FROM chores_runs WHERE installation_id=? AND run_date=? AND dry_run=0").bind(installationId, day.date).all<RunRow>(),
+    db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,done,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot,created_ms")
+      .bind(installationId, day.date).all<AssignmentRow>(),
     listNotionPeopleAccounts(db as unknown as D1Database, installationId).catch(() => undefined),
     readConnection(db),
     db.prepare("SELECT member_id AS memberId,kind,created_ms AS createdMs FROM chores_gate_events WHERE installation_id=? AND run_date=?").bind(installationId, day.date).all<{ memberId: string; kind: string; createdMs: number }>(),
@@ -98,7 +97,7 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     if (event.kind === "released") entry.releasedMs = event.createdMs;
     gate.set(event.memberId, entry);
   }
-  const blocking = day.settings.gateMode === "block" && !dryRun;
+  const blocking = day.settings.gateMode === "block";
   const assign = runRows.find((run) => run.pass === "assign");
   const reassign = runRows.find((run) => run.pass === "reassign");
   const matched = new Set((people ?? []).filter((person) => person.matched && person.memberId).map((person) => person.memberId!));
@@ -167,10 +166,10 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
   const doneOf = live.filter((row) => row.status !== "unfilled").length;
   const week = day.settings.period === "week" ? periodKey(day.date, "week") : null;
   return {
-    date: day.date, weekday: weekdayLabel(day.date), enabled: day.settings.enabled, dryRun,
+    date: day.date, weekday: weekdayLabel(day.date), enabled: day.settings.enabled,
     meeting, nextMeeting: next,
     // Today's effective times: in meeting mode, from the first required meeting's start as it is now.
-    gateMode: dryRun ? "off" : day.settings.gateMode,
+    gateMode: day.settings.gateMode,
     assignTime: times?.assign ?? day.settings.assignTime, reassignTime: times?.reassign ?? day.settings.reassignTime, timeZone: day.zone,
     assign: passView(assign, assignments), reassign: passView(reassign, assignments),
     counts: { slots: live.length || day.chores.reduce((sum, chore) => sum + Math.max(1, chore.peopleNeeded), 0), filled, unfilled: live.length - filled, expected: day.expected.size, checkedIn: [...day.expected].filter((id) => day.present.has(id)).length, done: live.filter((row) => row.done === 1).length, doneOf },
@@ -232,7 +231,7 @@ export async function todayRoute(context: AdminRouteContext, path: string): Prom
     const day = await loadDay(db, now);
     if (input.date !== day.date) return refuse(409, "stale", "The day changed since the page loaded. Reload to see today's chores.");
     if (typeof input.memberId !== "string" || !input.memberId || input.memberId.length > 64) return refuse(400, "validation", "Choose who to release.");
-    if (day.settings.gateMode !== "block" || day.settings.dryRun) return refuse(409, "not_blocking", "The kiosk isn't stopping anyone from checking out, so there's nothing to release.");
+    if (day.settings.gateMode !== "block") return refuse(409, "not_blocking", "The kiosk isn't stopping anyone from checking out, so there's nothing to release.");
     const holding = await db.prepare("SELECT id FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND member_id=? AND status IN ('assigned','replacement') AND done=0 ORDER BY created_ms LIMIT 1")
       .bind(installationId, day.date, input.memberId).first<{ id: string }>();
     if (!holding) return refuse(409, "stale", "This member has no chore left to release today. Reload the page.");

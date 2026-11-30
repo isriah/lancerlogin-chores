@@ -78,7 +78,7 @@ export function ChoresToday({ role, navigate }: { role: DashboardRole; navigate:
     {!today.enabled && <p className="ui-status settings-notice ch-notice" data-tone="warning" role="status">Chores is off, so nothing is assigned. {admin ? <>Turn it on in <AppLink href={choresSettingsPath} navigate={navigate}>Settings &gt; Chores</AppLink>.</> : "An Admin can turn it on in Settings > Chores."}</p>}
     {today.notionProblem
       ? <p className="ui-status settings-notice ch-notice" data-tone="error" role="alert">{today.notionProblem}{admin && <> <AppLink href={choresSettingsPath} navigate={navigate}>Open Settings &gt; Chores</AppLink>.</>}</p>
-      : today.enabled && today.dryRun && (stage === "assigned" || stage === "after") && <p className="ui-status settings-notice ch-notice" data-tone="warning" role="status">Dry-run is on. This plan is saved in LancerLogin only: nothing was written to Notion and nothing was posted to Discord. {admin ? <AppLink href={choresSettingsPath} navigate={navigate}>Turn dry-run off in Settings</AppLink> : "An Admin can turn it off in Settings > Chores"}.</p>}
+      : null}
     {result && <Notice notice={result.notice} focusKey={result.key} />}
     {stage === "off-day"
       ? <NoMeetingCard today={today} />
@@ -314,7 +314,7 @@ function SegmentView({ segment }: { segment: Segment }): ReactNode {
 }
 
 function PreviewDialog({ today, onClose }: { today: Today; onClose: () => void }) {
-  const blocks = previewBlocks(today.preview!, today.timeZone, today.dryRun);
+  const blocks = previewBlocks(today.preview!, today.timeZone);
   return <Dialog title="Discord message" busy={false} onClose={onClose}>
     <p className="field-help">{previewStatus(today)}</p>
     {blocks.map((block, blockIndex) => <div className="ch-discord" key={blockIndex}>
