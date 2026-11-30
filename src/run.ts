@@ -105,6 +105,20 @@ export async function skipPass(db: Database, date: string, pass: "assign" | "rea
     .bind(installationId, date, pass, dryRun ? 1 : 0, reason, now, now).run();
 }
 
+/**
+ * What the assignment pass picks for `day` with `seed`: the slots of the day's chores, this period's crew and fair picking
+ * from `day.eligible`. Reads only, so Preview chores uses it too.
+ */
+export async function planDay(db: Database, day: Day, seed: string, dryRun = false) {
+  const slots: Slot[] = day.chores.flatMap((chore) => Array.from({ length: Math.max(1, chore.peopleNeeded) }, (_, slot) => ({ choreId: chore.id, choreName: chore.name, slot })));
+  const key = periodKey(day.date, day.settings.period);
+  const [crew, days] = await Promise.all([
+    db.prepare("SELECT chore_page_id AS choreId,slot,member_id AS memberId,member_name AS memberName FROM chores_crew WHERE installation_id=? AND period_key=? AND dry_run=?").bind(installationId, key, dryRun ? 1 : 0).all<{ choreId: string; slot: number; memberId: string | null; memberName: string }>(),
+    daysAssigned(db, day),
+  ]);
+  return { key, plan: planAssignment({ slots, eligible: day.eligible, assignedDays: days, crew: crew.results ?? [], seed }) };
+}
+
 /** The assignment pass for `day`. */
 export async function assignPass(db: Database, day: Day, trigger: "schedule" | "manual", actor: string | null, now: number): Promise<PassResult> {
   const dryRun = day.settings.dryRun;
@@ -112,14 +126,8 @@ export async function assignPass(db: Database, day: Day, trigger: "schedule" | "
   if (!day.meetings) return { ok: false, code: "attendance_unavailable" };
   if (!day.meetings.length) return { ok: false, code: "no_meeting" };
   if (!day.chores.length) return { ok: false, code: "no_chores" };
-  const slots: Slot[] = day.chores.flatMap((chore) => Array.from({ length: Math.max(1, chore.peopleNeeded) }, (_, slot) => ({ choreId: chore.id, choreName: chore.name, slot })));
-  const key = periodKey(day.date, day.settings.period);
-  const [crew, days] = await Promise.all([
-    db.prepare("SELECT chore_page_id AS choreId,slot,member_id AS memberId,member_name AS memberName FROM chores_crew WHERE installation_id=? AND period_key=? AND dry_run=?").bind(installationId, key, dryRun ? 1 : 0).all<{ choreId: string; slot: number; memberId: string | null; memberName: string }>(),
-    daysAssigned(db, day),
-  ]);
   const seed = crypto.randomUUID();
-  const plan = planAssignment({ slots, eligible: day.eligible, assignedDays: days, crew: crew.results ?? [], seed });
+  const { key, plan } = await planDay(db, day, seed, dryRun);
   const statements: Statement[] = [
     insertRun(db, { date: day.date, pass: "assign", dryRun, status: dryRun ? "done" : "planned", trigger, actor, seed, shortfall: plan.slots.filter((slot) => slot.status === "unfilled").length, discord: posts(day.settings) ? "pending" : "none", now }),
     ...plan.newCrew.map((holder) => db.prepare("INSERT OR IGNORE INTO chores_crew(installation_id,period_key,dry_run,chore_page_id,slot,member_id,member_name,created_ms) VALUES (?,?,?,?,?,?,?,?)")

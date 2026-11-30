@@ -18,5 +18,9 @@
   {
     "name": "0005_pairing_switch.sql",
     "sha256": "ef0f64ae06a442fcba2593b83da0abf84c6ece55029ae6695f1dbdb99fbc0086"
+  },
+  {
+    "name": "0006_retire_dry_run.sql",
+    "sha256": "706124b8938076be2f8e6d72611e1efb3441f7b65635ec7429ade785269b56e8"
   }
 ]

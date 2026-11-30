@@ -115,10 +115,9 @@ export function createHarness(api: any) {
   }
 
   /** Chores switched on, with dry-run as given. */
-  function settings(values: { enabled?: boolean; dryRun?: boolean }) {
-    test.run("INSERT OR IGNORE INTO chores_settings(installation_id,updated_ms) VALUES ('primary',0)");
+  function settings(values: { enabled?: boolean }) {
+    test.run("INSERT OR IGNORE INTO chores_settings(installation_id,dry_run,updated_ms) VALUES ('primary',0,0)");
     if (values.enabled !== undefined) test.run("UPDATE chores_settings SET enabled=? WHERE installation_id='primary'", values.enabled ? 1 : 0);
-    if (values.dryRun !== undefined) test.run("UPDATE chores_settings SET dry_run=? WHERE installation_id='primary'", values.dryRun ? 1 : 0);
   }
 
   return { test, db, state, core, discord, services, call, setup, admin, bindAll, connect, settings, job, drain };

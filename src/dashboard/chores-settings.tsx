@@ -1,4 +1,4 @@
-// /settings/chores, Admin only: switching Chores on and dry-run, the schedule, who gets chores, the Discord channel, and
+// /settings/chores, Admin only: switching Chores on and Preview chores, the schedule, who gets chores, the Discord channel, and
 // both setup cards. Each card saves only its own fields with the shared revision, so a save in one card keeps unsaved edits
 // in another. People matching is Core's: this page only points to it.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -13,6 +13,7 @@ import {
 } from "./chores-settings-model.ts";
 import { DatabasesCard, WriteCheckCard, useSetupStatus } from "./chores-setup";
 import { InfoTip } from "./chores-info-tip";
+import { PreviewChoresDialog } from "./chores-preview";
 import { LoadState, Notice, Pill } from "./chores-ui";
 
 type Navigate = DashboardNavigate;
@@ -63,14 +64,19 @@ function Card({ title, pill, children }: { title: string; pill?: ReactNode; chil
 
 function SettingsCard(props: CardProps) {
   const { settings, onReload } = props;
-  const [draft, setDraft] = useDraft("chores", settings, (value) => ({ enabled: value.enabled, dryRun: value.dryRun }));
+  const [draft, setDraft] = useDraft("chores", settings, (value) => ({ enabled: value.enabled }));
   const { busy, notice, save } = useCardSave("chores", props);
-  return <Card title="Chores" pill={<Pill label={settings.enabled ? settings.dryRun ? "On, dry-run" : "On" : "Off"} tone={settings.enabled ? settings.dryRun ? "warning" : "success" : "neutral"} />}>
+  const [previewing, setPreviewing] = useState(false);
+  return <Card title="Chores" pill={<Pill label={settings.enabled ? "On" : "Off"} tone={settings.enabled ? "success" : "neutral"} />}>
     {/* The label says what is saved; a change that waits for Save settings is named after it. */}
     <label className="ch-choice"><input type="checkbox" role="switch" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /><span>Chores is {settings.enabled ? "on" : "off"}{draft.enabled !== settings.enabled && <span className="ch-pending"> · Turns {draft.enabled ? "on" : "off"} when you save</span>}</span></label>
-    <label className="ch-choice"><input type="checkbox" checked={draft.dryRun} onChange={(event) => setDraft({ ...draft, dryRun: event.target.checked })} /> Dry-run: plan chores and show them on Today's chores, but write nothing to Notion and post nothing to Discord</label>
     <CardNoticeView notice={notice} onReload={onReload} />
-    <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void save(draft, "Settings saved.")}>{busy ? "Saving..." : "Save settings"}</button></div>
+    <p className="field-help">Preview chores shows who would get which chore at the next required meeting if everyone expected were checked in. It saves nothing.</p>
+    <div className="module-actions">
+      <button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void save(draft, "Settings saved.")}>{busy ? "Saving..." : "Save settings"}</button>
+      <button className="ui-button" type="button" aria-haspopup="dialog" onClick={() => setPreviewing(true)}>Preview chores</button>
+    </div>
+    {previewing && <PreviewChoresDialog onClose={() => setPreviewing(false)} />}
   </Card>;
 }
 

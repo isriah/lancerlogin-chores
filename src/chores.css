@@ -80,3 +80,10 @@
 
 /* Today's chores: Reassign and Release side by side. */
 :where([data-module="chores"]) .ch-row-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+/* Preview chores: a wider dialog whose chore list scrolls under a sticky header while the totals and buttons stay put. */
+:where([data-module="chores"]) .dialog-backdrop > .ch-dialog.ch-preview-dialog { width: min(44rem,100%); max-height: min(46rem,calc(100vh - var(--space-8))); grid-template-rows: auto auto auto minmax(0,1fr) auto auto; overflow: hidden; }
+:where([data-module="chores"]) .ch-preview-list { min-height: 0; overflow: auto; border-color: var(--ui-border); border-radius: var(--radius-card); }
+:where([data-module="chores"]) .ch-preview-list thead th { position: sticky; top: 0; z-index: 1; }
+:where([data-module="chores"]) .ch-preview-list .ch-chore { width: 45%; }
+:where([data-module="chores"]) .ch-preview-list td:last-child { text-align: left; }
+:where([data-module="chores"]) .ch-preview-dialog .ch-summary dd { font-size: var(--text-card-heading); }

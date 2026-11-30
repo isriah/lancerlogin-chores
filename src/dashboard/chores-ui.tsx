@@ -31,12 +31,12 @@ export function LoadState({ loading, error, label, onRetry }: { loading: boolean
  * A modal dialog on Core's backdrop. Core's focus handling traps Tab inside, returns focus on close and closes on Escape
  * unless `busy`. Focus starts on the title, so a screen reader reads the dialog from the top.
  */
-export function Dialog({ title, busy, onClose, children }: { title: string; busy: boolean; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, busy, onClose, children, className }: { title: string; busy: boolean; onClose: () => void; children: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const ids = useId();
   useModalFocus(ref, true, busy, onClose);
   return <div className="dialog-backdrop">
-    <div ref={ref} className="ch-dialog" role="dialog" aria-modal="true" aria-labelledby={`${ids}title`} tabIndex={-1}>
+    <div ref={ref} className={className ? `ch-dialog ${className}` : "ch-dialog"} role="dialog" aria-modal="true" aria-labelledby={`${ids}title`} tabIndex={-1}>
       <h2 id={`${ids}title`} tabIndex={-1} data-modal-initial-focus>{title}</h2>
       {children}
     </div>

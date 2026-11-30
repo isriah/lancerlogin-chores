@@ -116,8 +116,9 @@ const manifest = {
   // Version 2 (v1.1.0) adds the meeting-relative schedule to chores_settings; older backups restore on fixed times.
   // Version 3 (v1.2.0) adds the kiosk notice and gate; older backups restore with the notice on and the gate off.
   // Version 4 (v1.3.0) adds the pairing switch; older backups restore with pairing on.
+  // Version 5 (v1.3.0) retires dry-run; an older backup that was in dry-run restores with Chores off.
   backup: {
-    version: 4,
+    version: 5,
     tables: ["chores_settings", "chores_label_rules"],
     nonPortableTables: ["chores_notion", "chores_catalog", "chores_runs", "chores_crew", "chores_assignments", "chores_sync", "chores_events", "chores_gate_events"],
   },

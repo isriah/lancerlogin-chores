@@ -140,7 +140,7 @@ export function ChoresSetup({ module, navigate, onReady }: DashboardSetupProps) 
   useEffect(() => { if (finished && module.setup.ready) navigate(settingsPath); }, [finished, module.setup.ready]);
   const done = status ? Number(connected(status)) + Number(writeCheckPassed(status)) : 0;
   return <section className="module-onboarding" aria-labelledby="chores-setup-title">
-    <div className="page-intro"><p className="kicker">Chores module</p><h1 id="chores-setup-title">Set up Chores</h1><p>Choose the team's Notion databases for Core's Notion connection, verify them, then prove Chores can set Person in the Chore log. Chores stays off, and in dry-run, until you turn it on in its settings.</p></div>
+    <div className="page-intro"><p className="kicker">Chores module</p><h1 id="chores-setup-title">Set up Chores</h1><p>Choose the team's Notion databases for Core's Notion connection, verify them, then prove Chores can set Person in the Chore log. Chores stays off until you turn it on in its settings.</p></div>
     <LoadState loading={loading && !status} error={error} label="Chores setup" onRetry={() => void load()} />
     {status && <>
       <div className="module-setup-summary" role="status"><strong>{done === 2 ? "Setup complete" : "Setup required"}</strong><span>{done} of 2 steps done</span></div>

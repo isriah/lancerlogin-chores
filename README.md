@@ -40,7 +40,7 @@ Chores has no People database of its own. Core's people matching (**Settings > I
 1. Save the Notion token in **Settings > Integrations > Notion**, share the Chores and Chore log databases with that connection in Notion, and set up people matching there (the People database).
 2. On the Chores setup screen, paste each database's link, choose **Read columns**, check the matches and choose **Save**. Chores verifies both databases as soon as both are saved.
 3. Run the **Person-write check**: Chores adds one "TEST – Person write check – date" row to the Chore log with Person set to an account you choose from Core's copy of People, reads it back and moves only that row to Notion's trash. Notion notifies that person, so use a test account that has agreed to it.
-4. In **Settings > Modules > Chores**, turn Chores on. It starts in dry-run, which reads Notion and counts what it would change but writes nothing.
+4. Chores stays off until you turn it on in **Settings > Chores** (step 8).
 5. Under **Schedule**, choose **When chores run**:
    - **At fixed times of day:** the assignment and replacement passes run at the same times every meeting day.
    - **Relative to the meeting's start time:** each pass runs a number of minutes before or after the start of the day's first required meeting, up to 12 hours either way.
@@ -54,6 +54,8 @@ Chores has no People database of its own. Core's people matching (**Settings > I
      - **Don't let them check out** refuses the check-out until the chore is Done in Notion, or a coach taps **Release** on Today's chores. A member who leaves anyway can contest the missed check-out.
 
    Done is copied from Notion every 5 minutes, and again within about a minute after the kiosk reminds or stops someone, so a member who has just ticked Done gets out on their next scan. When that copy is older than 15 minutes, or a kiosk is offline, replaying queued scans or running an older version, members check out as usual.
+
+8. Choose **Preview chores** on the Chores card to see who would get which chore at today's required meeting, or the next one within a week, as if every expected member were checked in. It saves nothing, writes nothing to Notion and posts nothing to Discord; **Pick again** draws again. When the picks look right, turn **Chores is on** and choose **Save settings**.
 
 Coaches: chores go to members checked in at a required meeting. If someone forgot to scan, check them in from the dashboard, which counts as present. An attendance correction does not count.
 

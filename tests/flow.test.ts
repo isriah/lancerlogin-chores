@@ -24,7 +24,7 @@ const chores = [
   choreRow({ id: "d0000000-0000-4000-8000-000000000004", name: "Retired chore", active: false }),
 ];
 
-async function day(run: (h: ReturnType<typeof createHarness>, notion: ReturnType<typeof stubNotion>, today: string) => Promise<void>, options: { dryRun?: boolean } = {}) {
+async function day(run: (h: ReturnType<typeof createHarness>, notion: ReturnType<typeof stubNotion>, today: string) => Promise<void>) {
   const notion = stubNotion();
   forgetChannelNames();
   try {
@@ -45,7 +45,7 @@ async function day(run: (h: ReturnType<typeof createHarness>, notion: ReturnType
     ];
     seed(notion, ids.choresSource, chores);
     await h.connect();
-    h.settings({ enabled: true, dryRun: options.dryRun ?? false });
+    h.settings({ enabled: true });
     // Due all day long, wherever the clock is, except in the first minute after local midnight.
     h.test.run("UPDATE chores_settings SET assign_time='00:00',reassign_time='23:59',discord_channel_id='910000000000000001' WHERE installation_id='primary'");
     await run(h, notion, today);
@@ -71,7 +71,10 @@ test("settings: times, labels and the Discord channel are checked before they ar
   const saved = await save({ assignTime: "15:00", reassignTime: "15:30", excludedLabelIds: ["label-exempt"], teamLabelIds: ["label-build", "label-code"] });
   assert.equal(saved.status, 200);
   assert.deepEqual([saved.body.excludedLabelIds, saved.body.teamLabelIds.sort(), saved.body.revision], [["label-exempt"], ["label-build", "label-code"], settings.body.revision + 1]);
-  assert.equal((await save({ dryRun: true })).status, 409, "the revision moved, so the old page is stale");
+  assert.equal((await save({ enabled: true })).status, 409, "the revision moved, so the old page is stale");
+  assert.equal((await h.admin("PUT", "/settings", { revision: saved.body.revision, dryRun: true })).status, 400, "dry-run is retired");
+  assert.equal("dryRun" in saved.body, true, "the view still says false, for older pages");
+  assert.equal(saved.body.dryRun, false);
   // Pairing: on by default; off keeps the team labels saved, picking sees no teams, and the switch is audited.
   assert.equal(saved.body.pairTeams, true);
   assert.equal((await h.admin("PUT", "/settings", { revision: saved.body.revision, pairTeams: "no" })).body.field, "pairTeams");
@@ -170,18 +173,59 @@ test("a Chore log row Notion already has is adopted, not made twice", () => day(
   assert.ok(logRows(notion).every((page: any) => !/Test Student/.test(titleOf(page))));
 }));
 
-test("dry-run plans and shows the day but writes nothing to Notion and posts nothing", () => day(async (h, notion, today) => {
-  await h.drain();
-  const rows = live(h, today);
-  assert.equal(rows.length, 4);
-  assert.ok(rows.every((row) => row.notionState === "skipped"));
-  assert.equal(logRows(notion).length, 0);
-  assert.equal(h.discord.state.sent.length, 0);
-  const page = await h.admin("GET", "/today");
-  assert.equal(page.body.dryRun, true);
-  assert.equal(page.body.assign.discord.state, "none");
-  assert.ok(page.body.preview.lines.length);
-}, { dryRun: true }));
+test("Preview chores picks for today's meeting as if every expected member were checked in, and writes nothing", () => day(async (h, notion, today) => {
+  const writes = () => ["chores_runs", "chores_crew", "chores_assignments"].map((table) => h.test.rows(`SELECT 1 FROM ${table}`).length).join();
+  await h.drain(); // reads the Chores catalogue (and runs today's passes)
+  h.settings({ enabled: false });
+  // One member exempt and the others on a team, so the reply names who was left out and why.
+  const exempt = members[members.length - 1]!;
+  roster.members = members.map((member) => ({ ...member, labels: member.id === exempt.id ? [{ id: "label-exempt", name: "Test Chores exempt" }] : [{ id: "label-build", name: "Test Build" }] }));
+  const settings = (await h.admin("GET", "/settings")).body;
+  assert.equal((await h.admin("PUT", "/settings", { revision: settings.revision, excludedLabelIds: ["label-exempt"], teamLabelIds: ["label-build"] })).status, 200);
+  const before = writes(), notionRows = logRows(notion).length, posts = h.discord.state.sent.length;
+  const reply = await h.admin("POST", "/preview", {});
+  assert.equal(reply.status, 200);
+  const preview = reply.body;
+  assert.deepEqual([preview.empty, preview.meeting.date, preview.meeting.title, preview.expected], [null, today, "Test build session", members.length]);
+  const slots = preview.chores.flatMap((chore: any) => chore.slots);
+  assert.equal(slots.length, 4, "every active chore's places, Classroom needing two");
+  const picked = slots.filter((slot: any) => slot.memberId).map((slot: any) => slot.memberId);
+  assert.equal(new Set(picked).size, picked.length, "one chore per member");
+  assert.ok(!picked.includes(exempt.id));
+  assert.ok(slots.filter((slot: any) => slot.memberId).every((slot: any) => slot.teams.includes("Test Build")));
+  assert.deepEqual(preview.excluded, [{ name: `${exempt.firstName} ${exempt.lastName}`, labels: ["Test Chores exempt"] }]);
+  assert.equal(preview.unpicked.length, members.length - 1 - picked.length, "everyone else expected is named as getting no chore");
+  // Members not checked in are picked too: presence plays no part.
+  attendance.present = {};
+  assert.equal((await h.admin("POST", "/preview", {})).body.chores.flatMap((chore: any) => chore.slots).filter((slot: any) => slot.memberId).length, picked.length);
+  assert.equal(writes(), before, "no run, crew or assignment rows");
+  assert.equal(logRows(notion).length, notionRows, "nothing written to Notion");
+  assert.equal(h.discord.state.sent.length, posts, "nothing posted to Discord");
+  // No meeting today: the next one within a week; none at all: an empty preview. Admin only, POST only.
+  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  attendance.meetings = { [tomorrow]: [{ id: "meeting-2", title: "Test Saturday build", startsAt: `${tomorrow}T15:00:00.000Z`, endsAt: `${tomorrow}T18:00:00.000Z`, required: true, audienceMode: "all", audienceLabelIds: [] }] };
+  attendance.expected[tomorrow] = attendance.expected[today]!;
+  assert.equal((await h.admin("POST", "/preview", {})).body.meeting.title, "Test Saturday build");
+  attendance.meetings = {};
+  assert.equal((await h.admin("POST", "/preview", {})).body.empty, "no_meeting");
+  attendance.available = false;
+  assert.equal((await h.admin("POST", "/preview", {})).body.code, "attendance_unavailable");
+  attendance.available = true;
+  assert.equal((await h.admin("POST", "/preview", {}, "operator")).status, 403);
+  assert.equal((await h.admin("GET", "/preview")).status, 405);
+}));
+
+test("migration 0006: an installation on in dry-run is switched off; dry-run is cleared everywhere", () => day(async (h) => {
+  const { readFileSync } = await import("node:fs");
+  const statements = readFileSync(new URL("../migrations/0006_retire_dry_run.sql", import.meta.url), "utf8").split("\n").filter((line) => line.startsWith("UPDATE"));
+  const apply = () => { for (const sql of statements) h.test.run(sql); };
+  h.test.run("UPDATE chores_settings SET enabled=1,dry_run=1,revision=5");
+  apply();
+  assert.deepEqual(h.test.rows("SELECT enabled,dry_run AS dryRun,revision FROM chores_settings"), [{ enabled: 0, dryRun: 0, revision: 6 }]);
+  h.test.run("UPDATE chores_settings SET enabled=1,dry_run=0,revision=5");
+  apply();
+  assert.deepEqual(h.test.rows("SELECT enabled,dry_run AS dryRun,revision FROM chores_settings"), [{ enabled: 1, dryRun: 0, revision: 5 }], "a live installation stays on");
+}));
 
 test("Chores off does nothing; no meeting skips the day; an uncertain Discord send waits for Retry", () => day(async (h, _notion, today) => {
   h.settings({ enabled: false });
@@ -406,7 +450,7 @@ test("kiosk: the check-in notice, Remind, Don't let them, Release, and every cas
   assert.equal(view.assignments.find((item: any) => item.id === holder.id).canRelease, false);
   assert.ok(view.assignments.find((item: any) => item.id === holder.id).gate.releasedMs);
 
-  // Lets members out: no Chore log row to tick yet, Done, a stale Done copy, Chores in dry-run.
+  // Lets members out: no Chore log row to tick yet, Done, a stale Done copy.
   const other = live(h, today).find((item) => item.status === "assigned" && item.memberId && item.memberId !== holder.memberId)!;
   const page = h.test.rows<{ page: string | null }>("SELECT notion_page_id AS page FROM chores_assignments WHERE id=?", other.id)[0]!.page;
   h.test.run("UPDATE chores_assignments SET notion_page_id=NULL,notion_state='failed' WHERE id=?", other.id);
@@ -423,7 +467,6 @@ test("kiosk: the check-in notice, Remind, Don't let them, Release, and every cas
   assert.equal((await kioskCheckOut(context(other.memberId!), now)).outcome, "block");
   h.test.run("UPDATE chores_assignments SET done=1 WHERE id=?", other.id);
   assert.deepEqual(await kioskCheckOut(context(other.memberId!), now), { outcome: "allow" }, "Done");
-  h.test.run("UPDATE chores_settings SET dry_run=1");
-  assert.equal(await kioskCheckIn(context(holder.memberId!)), undefined, "dry-run shows nothing at the kiosk");
+  h.test.run("UPDATE chores_settings SET gate_mode='off'");
   assert.equal((await h.admin("POST", "/today/release", { date: today, memberId: holder.memberId })).status, 409, "nothing to release while not blocking");
 }));
