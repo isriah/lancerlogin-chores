@@ -20,7 +20,7 @@ test("package.json, the manifest and plugin-release.json agree", () => {
   assert.equal(manifest.tablePrefix, pkg.lancerlogin.tablePrefix);
   assert.equal(pkg.name, `lancerlogin-module-${manifest.id}`);
   assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.17 <3.0.0", "the first Core with kiosk hooks for modules (SDK 1.13.0)");
-  assert.equal(release.core.tag, "v2.1.0-beta.16");
+  assert.equal(release.core.tag, "v2.1.0-beta.17");
   assert.equal(pkg.peerDependencies["@lancerlogin/module-sdk"], "^1.13.0", "kiosk hooks (1.13.0); column matching (1.12.0); listLabels, reportingStartDate and baselineModule (1.11.0)");
   assert.equal(release.repository, "isriah/lancerlogin-chores");
   assert.match(release.core.commit, /^[0-9a-f]{40}$/);
