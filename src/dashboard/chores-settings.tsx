@@ -188,10 +188,10 @@ function WhoCard(props: CardProps) {
   return <Card title="Who gets chores and how they're paired">
     <LoadState loading={!labels && !labelsError} error={labelsError} label="labels" onRetry={() => void loadLabels()} />
     {labels && <>
-      <ChipField list="excludedLabelIds" title="Never assign members with these labels" tip={neverTip} tipLabel="About never assigning" addLabel="Add a label whose members never get chores" ids={ids} labels={labels} lists={draft} onChange={setDraft} disabled={busy} />
+      <ChipField list="excludedLabelIds" title="Never assign members with these labels" tip={neverTip} tipLabel="About never assigning" addLabel="Add a label whose members never get chores" ids={ids} labels={labels} lists={draft} onChange={(lists) => setDraft({ ...draft, ...lists })} disabled={busy} />
       <label className="ch-choice"><input type="checkbox" checked={draft.pairTeams} disabled={busy} onChange={(event) => setDraft({ ...draft, pairTeams: event.target.checked })} /><span>Pair members from different teams on chores that need two or more people</span></label>
       {draft.pairTeams
-        ? <ChipField list="teamLabelIds" title="Pair across these teams" tip={pairTip} tipLabel="About pairing across teams" addLabel="Add a team label" ids={ids} labels={labels} lists={draft} onChange={setDraft} disabled={busy} />
+        ? <ChipField list="teamLabelIds" title="Pair across these teams" tip={pairTip} tipLabel="About pairing across teams" addLabel="Add a team label" ids={ids} labels={labels} lists={draft} onChange={(lists) => setDraft({ ...draft, ...lists })} disabled={busy} />
         : <p className="field-help">Pairing is off, so members are picked by turn only.{draft.teamLabelIds.length ? " The team labels stay saved for when it's back on." : ""}</p>}
       <p className="field-help ch-label-foot">Labels are managed in <AppLink href={labelsPath} navigate={navigate}>{labelsLabel}</AppLink>.<InfoTip label="About the two label lists">{listsTip}</InfoTip></p>
       {changed && <p className="field-help ch-pending">Not saved yet.</p>}
