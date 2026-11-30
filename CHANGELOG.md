@@ -4,6 +4,19 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.2.0] - 2026-11-30
+
+Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.2.0.md). Migration 0004 adds the kiosk settings and the gate log; backup version 3.
+
+### Added
+
+- The kiosk shows a member their chore when they check in.
+- At check-out, the kiosk can remind a member whose chore isn't Done, or not let them check out until it is; **Release** on Today's chores lets a member out.
+
+### Changed
+
+- Done is copied from Notion every 5 minutes instead of 10, and again within about a minute after the kiosk reminds or stops someone.
+
 ## [1.1.0] - 2026-11-29
 
 Requires LancerLogin Core `>=2.1.0-beta.16 <3.0.0` (module SDK `^1.12.0`). [Release notes](docs/releases/v1.1.0.md). Migration 0003 adds the meeting-relative schedule to `chores_settings`; backup version 2.
