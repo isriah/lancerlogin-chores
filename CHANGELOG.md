@@ -4,6 +4,15 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.4.0] - 2026-11-30
+
+Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.4.0.md). Migration 0007 adds `chores_assignments.retired_by`; backup version 5.
+
+### Added
+
+- Post updated list on Today's chores: a reply with today's chores as they stand, pinging only members whose chore wasn't announced yet.
+- Reshuffle chores on Today's chores: chores not yet Done go to members checked in now; old Chore log rows go to Notion's trash.
+
 ## [1.3.1] - 2026-11-30
 
 Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.3.1.md). No migration; backup version 5.

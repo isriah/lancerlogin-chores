@@ -4,6 +4,7 @@ Every stable or beta release tag has a matching `vX.Y.Z.md` or `vX.Y.Z-beta.N.md
 
 List each release below as `- [vX.Y.Z](vX.Y.Z.md) - one-line summary`.
 
+- [v1.4.0](v1.4.0.md) - Post updated list and Reshuffle chores on Today's chores.
 - [v1.3.1](v1.3.1.md) - Tidy-up: no leftover dry-run wording on Today's chores; the team-tags note shows only with tags.
 - [v1.3.0](v1.3.0.md) - Preview chores replaces dry-run; a switch to turn off pairing across teams; this week's meetings on the Schedule card.
 - [v1.2.0](v1.2.0.md) - Chores at the kiosk: your chore at check-in, a check-out reminder or gate with Release, and Done copied every 5 minutes.
