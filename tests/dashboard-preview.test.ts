@@ -1,7 +1,7 @@
 // The words of the Preview chores dialog, without a browser. All data is synthetic.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { choreSub, emptyText, notPickedText, previewIntro, previewTiles, shortText, showTeams, type Preview } from "../src/dashboard/chores-preview-model.ts";
+import { choreSub, emptyText, hasTeamTags, notPickedText, previewIntro, previewTiles, shortText, showTeams, type Preview } from "../src/dashboard/chores-preview-model.ts";
 
 const preview = (overrides: Partial<Preview> = {}): Preview => ({
   meeting: { date: "2026-12-01", title: "Test build session", startsAt: "2026-12-02T00:00:00.000Z" }, empty: null, timeZone: "America/Los_Angeles", pairTeams: true, expected: 5,
@@ -29,6 +29,10 @@ test("totals, the chore line, a chore short of people, and where team tags show"
   assert.equal(showTeams(preview(), sweep!), true);
   assert.equal(showTeams(preview(), wall!), false, "a one-person chore has no pairing");
   assert.equal(showTeams(preview({ pairTeams: false }), sweep!), false, "pairing off");
+  assert.equal(hasTeamTags(preview()), true);
+  assert.equal(hasTeamTags(preview({ pairTeams: false })), false, "no note when pairing is off");
+  const untagged = preview({ chores: preview().chores.map((chore) => ({ ...chore, slots: chore.slots.map((slot) => ({ ...slot, teams: [] })) })) });
+  assert.equal(hasTeamTags(untagged), false, "no note when no team labels are set");
 });
 
 test("who wasn't picked, grouped by the labels that left them out", () => {

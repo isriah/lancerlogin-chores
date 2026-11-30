@@ -41,11 +41,11 @@ export type Preview = {
 export type TodayChore = { readonly id: string; readonly name: string; readonly area: string | null; readonly peopleNeeded: number; readonly url: string | null };
 export type Today = {
   readonly date: string; readonly weekday: string;
-  readonly enabled: boolean; readonly dryRun: boolean;
+  readonly enabled: boolean;
   readonly meeting: { readonly id: string; readonly title: string; readonly startsAt: string; readonly endsAt: string } | null;
   readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
   readonly assignTime: string; readonly reassignTime: string; readonly timeZone: string;
-  /** What the kiosk does at check-out today: "off" in dry-run. */
+  /** What the kiosk does at check-out today. */
   readonly gateMode: "off" | "warn" | "block";
   readonly assign: Pass | null; readonly reassign: Pass | null;
   readonly counts: { readonly slots: number; readonly filled: number; readonly unfilled: number; readonly expected: number; readonly checkedIn: number; readonly done: number; readonly doneOf: number };
@@ -138,13 +138,12 @@ export function todayStage(today: Today): TodayStage {
 
 /** The run card's pill. */
 export function runPill(today: Today): { label: string; tone: Tone } {
-  const dry = today.dryRun ? ", dry-run" : "";
-  const tone: Tone = today.dryRun ? "warning" : "success";
+  const tone: Tone = "success";
   if (today.assign?.status === "failed") return { label: "Assignment failed", tone: "error" };
   if (today.assign?.status === "skipped") return { label: "Skipped", tone: "neutral" };
   if (today.reassign?.status === "failed") return { label: "Replacement failed", tone: "error" };
-  if (replaced(today)) return { label: `Assigned and reassigned${dry}`, tone };
-  if (assigned(today)) return { label: `Assigned${dry}`, tone };
+  if (replaced(today)) return { label: `Assigned and reassigned`, tone };
+  if (assigned(today)) return { label: `Assigned`, tone };
   if (!today.enabled) return { label: "Chores is off", tone: "neutral" };
   return { label: `Waiting for ${clockText(today.assignTime)}`, tone: "neutral" };
 }
@@ -152,7 +151,7 @@ export function runPill(today: Today): { label: string; tone: Tone } {
 /** The three summary tiles. */
 export function summaryTiles(today: Today): { label: string; value: string }[] {
   const { counts } = today;
-  const done = assigned(today) && !today.dryRun && counts.doneOf > 0 ? `${counts.done} of ${counts.doneOf}` : "–";
+  const done = assigned(today) && counts.doneOf > 0 ? `${counts.done} of ${counts.doneOf}` : "–";
   return [
     { label: "Slots filled", value: `${assigned(today) ? counts.filled : 0} of ${counts.slots}` },
     { label: "Checked in", value: `${counts.checkedIn} of ${counts.expected}` },
@@ -173,7 +172,7 @@ export function assignmentLine(today: Today): string {
   const problem = passProblem(pass, "The assignment");
   if (problem) return problem;
   const by = pass.trigger === "manual" ? " (run by hand)" : "";
-  return `Ran at ${timeOfDay(pass.ranAtMs, today.timeZone)}${today.dryRun ? " in dry-run" : ""}${by}`;
+  return `Ran at ${timeOfDay(pass.ranAtMs, today.timeZone)}${by}`;
 }
 
 /** The Replacement line. */
@@ -194,8 +193,7 @@ export function choreLogLine(today: Today): string {
   if (!passes.length) return "Nothing yet";
   const sum = (key: keyof Pass["notion"]) => passes.reduce((total, pass) => total + pass.notion[key], 0);
   const total = sum("total"), written = sum("written"), failed = sum("failed"), uncertain = sum("uncertain");
-  // In dry-run the server reports no rows (each one is skipped); a live run writes one per filled slot and none for an unfilled one.
-  if (today.dryRun) return `Not written (dry-run): ${plural(total || today.counts.filled, "row")} would be ${today.reassign && ran(today.reassign) ? "written" : "created"}`;
+  // A run writes one row per filled slot and none for an unfilled one.
   if (total === 0) return "Nothing to write";
   if (written === total && !failed && !uncertain) return `${plural(written, "row")} written, all confirmed`;
   const parts = [`${written} of ${plural(total, "row")} written`];
@@ -215,7 +213,6 @@ export function discordLine(today: Today): DiscordLine {
   const pass = today.assign;
   if (!today.channel) return { text: "Not posting: no channel is chosen", retry: null, preview };
   if (!ran(pass)) return { text: `Posts to ${where} at ${clockText(today.assignTime)}`, retry: null, preview: false };
-  if (today.dryRun) return { text: `Not posted to ${where} (dry-run)`, retry: null, preview };
   const at = (ms: number | null) => ms ? ` at ${timeOfDay(ms, today.timeZone)}` : "";
   const parts: string[] = [];
   let retry: PassName | null = null;
@@ -341,7 +338,7 @@ function choreSegment(name: string, url: string | null): Segment {
 }
 
 /** The message and its reply as blocks of lines. */
-export function previewBlocks(preview: Preview, timeZone: string, dryRun: boolean): PreviewBlock[] {
+export function previewBlocks(preview: Preview, timeZone: string): PreviewBlock[] {
   const blocks: PreviewBlock[] = [{
     heading: preview.title,
     lines: preview.lines.map((line) => {
@@ -356,7 +353,7 @@ export function previewBlocks(preview: Preview, timeZone: string, dryRun: boolea
       { kind: "text", text: `• ${change.choreName}: ` }, ...people([change.replacement]), { kind: "text", text: ` replaces ${change.replaces}` },
     ]);
     if (reply.unfilled.length) lines.push([{ kind: "text", text: `Unfilled: ${reply.unfilled.map((item) => `${item.choreName} (${item.count})`).join(", ")}` }]);
-    const heading = reply.sentAtMs ? `Reply at ${timeOfDay(reply.sentAtMs, timeZone)}` : dryRun ? "Reply (not sent)" : "Reply";
+    const heading = reply.sentAtMs ? `Reply at ${timeOfDay(reply.sentAtMs, timeZone)}` : "Reply";
     blocks.push({ heading, lines });
   }
   return blocks;
@@ -365,7 +362,6 @@ export function previewBlocks(preview: Preview, timeZone: string, dryRun: boolea
 /** The line above the message: where it went, or would go. */
 export function previewStatus(today: Today): string {
   const where = channelText(today.channel);
-  if (today.dryRun) return `Would post to ${where}. Not sent: dry-run is on.`;
   const sent = today.preview?.sentAtMs;
   if (sent) return `Posted to ${where} at ${timeOfDay(sent, today.timeZone)}.`;
   if (!today.channel) return "Not posted: no Discord channel is chosen.";

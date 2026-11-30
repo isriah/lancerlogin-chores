@@ -22,7 +22,7 @@ const row = (overrides: Partial<Assignment> = {}): Assignment => ({
   replaces: null, canReassign: true, gate: null, canRelease: false, ...overrides,
 });
 const today = (overrides: Partial<Today> = {}): Today => ({
-  date: "2026-11-30", weekday: "Monday, November 30", enabled: true, dryRun: false,
+  date: "2026-11-30", weekday: "Monday, November 30", enabled: true,
   meeting: { id: "meet1", title: "Build session", startsAt: "2026-11-30T22:00:00.000Z", endsAt: "2026-12-01T01:00:00.000Z" },
   nextMeeting: null, assignTime: "15:00", reassignTime: "15:30", timeZone: zone, gateMode: "off", assign: null, reassign: null,
   counts: { slots: 15, filled: 0, unfilled: 0, expected: 18, checkedIn: 9, done: 0, doneOf: 0 },
@@ -56,24 +56,6 @@ test("before the assignment: the waiting pill, empty tiles and the scheduled lin
   assert.equal(choreLogLine(before), "Nothing yet");
   assert.deepEqual(discordLine(before), { text: "Posts to #chores at 3:00 PM", retry: null, preview: false });
   assert.equal(catalogueSummary(before.chores), "2 chores, 3 people needed");
-});
-
-test("assigned in dry-run: nothing written or posted, but the message can be previewed", () => {
-  const preview: Preview = { title: "Chores – Mon Nov 30", lines: [], sentAtMs: null, reply: null };
-  const dry = today({ dryRun: true, assign: pass({ notion: { written: 0, total: 15, failed: 0, uncertain: 0 }, discord: { state: "none", sentAtMs: null } }), counts: { slots: 15, filled: 15, unfilled: 0, expected: 18, checkedIn: 14, done: 0, doneOf: 15 }, preview, canRunAssign: false, canRunReassign: true });
-  assert.deepEqual(runPill(dry), { label: "Assigned, dry-run", tone: "warning" });
-  assert.deepEqual(summaryTiles(dry).map((tile) => tile.value), ["15 of 15", "14 of 18", "–"]);
-  assert.equal(assignmentLine(dry), "Ran at 3:00 PM in dry-run");
-  assert.equal(choreLogLine(dry), "Not written (dry-run): 15 rows would be created");
-  assert.deepEqual(discordLine(dry), { text: "Not posted to #chores (dry-run)", retry: null, preview: true });
-  assert.equal(previewStatus(dry), "Would post to #chores. Not sent: dry-run is on.");
-});
-
-test("dry-run counts only the rows a live run would write: one per filled slot, none for an unfilled one", () => {
-  // The server reports no Notion rows in dry-run (every row is skipped), so the line must not fall back to every row on the page.
-  const rows = Array.from({ length: 11 }, (_, index) => ({ id: `a${index}`, status: index < 7 ? "assigned" : "unfilled", memberId: index < 7 ? `m${index}` : null }));
-  const dry = today({ dryRun: true, assign: pass({ notion: { written: 0, total: 0, failed: 0, uncertain: 0 }, discord: { state: "none", sentAtMs: null } }), counts: { slots: 11, filled: 7, unfilled: 4, expected: 7, checkedIn: 5, done: 0, doneOf: 7 }, assignments: rows as unknown as Today["assignments"] });
-  assert.equal(choreLogLine(dry), "Not written (dry-run): 7 rows would be created");
 });
 
 test("after the replacement, live: both passes, Notion confirmed, the post and the reply", () => {
@@ -161,7 +143,7 @@ test("the Discord preview renders mentions, plain names and chore links, and the
     sentAtMs: at3,
     reply: { sentAtMs: at331, changes: [{ choreName: "GX ramp", replacement: { name: "Test Student P", mention: true }, replaces: "Test Student D" }], unfilled: [{ choreName: "Whiteboards", count: 1 }] },
   };
-  const blocks = previewBlocks(preview, zone, false);
+  const blocks = previewBlocks(preview, zone);
   const flat = (segments: readonly { text: string }[]) => segments.map((segment) => segment.text).join("");
   assert.equal(blocks[0]!.heading, "Chores – Mon Nov 30");
   assert.equal(flat(blocks[0]!.lines[0]!), "• Sweep pit – @Test Student E, Test Student F");

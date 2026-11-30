@@ -60,6 +60,9 @@ export function shortText(chore: PreviewChore): string | undefined {
 /** Team tags show only where pairing applies: pairing on, and a chore that needs two or more people. */
 export const showTeams = (preview: Preview, chore: PreviewChore) => preview.pairTeams && chore.slots.length > 1;
 
+/** Whether any team tag shows, so the note about them appears only when there is one to explain. */
+export const hasTeamTags = (preview: Preview) => preview.chores.some((chore) => showTeams(preview, chore) && chore.slots.some((slot) => slot.teams.length));
+
 /** Who wasn't picked and why, or undefined when everyone expected got a chore. */
 export function notPickedText(preview: Preview): string | undefined {
   const parts: string[] = [];
