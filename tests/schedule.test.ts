@@ -26,7 +26,7 @@ test("meeting mode has nothing due without a meeting, and holds times inside the
   assert.equal(passTimes(meeting, undefined, zone), undefined, "Attendance unavailable");
   // 12:20 AM and 11:50 PM local.
   assert.deepEqual(passTimes(meeting, [{ startsAt: "2026-11-30T05:20:00.000Z" }], zone), { assign: "00:00", reassign: "00:50" });
-  assert.deepEqual(passTimes({ ...meeting, assignOffsetMinutes: 0, reassignOffsetMinutes: 30 }, [{ startsAt: "2026-12-01T04:50:00.000Z" }], zone), { assign: "23:50", reassign: "23:59" });
+  assert.deepEqual(passTimes({ ...meeting, assignOffsetMinutes: 0, reassignOffsetMinutes: 30 }, [{ startsAt: "2026-12-01T04:50:00.000Z" }], zone), { assign: "23:50", reassign: "23:55" });
 });
 
 test("a version 1 backup restores on fixed times with the default offsets", () => {

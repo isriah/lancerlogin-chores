@@ -91,7 +91,7 @@ export function meetingExample(next: Settings["nextMeeting"], assignOffset: numb
   if (!Number.isFinite(start)) return undefined;
   const clock = zoneClock(start, timeZone);
   const base = Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
-  const at = (offset: number) => { const value = Math.min(23 * 60 + 59, Math.max(0, base + offset)); return clockText(`${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`); };
+  const at = (offset: number) => { const value = Math.min(23 * 60 + 55, Math.max(0, base + offset)); return clockText(`${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`); };
   return `Next meeting: ${next.title}, ${next.label} at ${clockText(clock)}. Chores are assigned at ${at(assignOffset)} and absent members replaced at ${at(reassignOffset)}.`;
 }
 

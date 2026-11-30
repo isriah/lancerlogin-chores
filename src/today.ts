@@ -27,12 +27,13 @@ const shortDate = (date: string) => new Intl.DateTimeFormat("en-US", { timeZone:
 const addDays = (date: string, days: number) => { const at = new Date(`${date}T12:00:00Z`); at.setUTCDate(at.getUTCDate() + days); return at.toISOString().slice(0, 10); };
 
 /** The next date within a week with a required meeting, for the "No chores today" card. One Attendance read per day looked at. */
-/** The next required meeting that has not started yet, today included, for the Schedule card's example. */
+/** The next day's first required meeting that has not started yet, today included, for the Schedule card's example. */
 export async function upcomingMeeting(db: Database, now: number, date: string) {
   const today = await meetingsOnLocalDate(db as unknown as D1Database, installationId, date, { requiredOnly: true });
   if (!today) return null;
-  const later = today.filter((meeting) => Date.parse(meeting.startsAt) > now).sort((x, y) => Date.parse(x.startsAt) - Date.parse(y.startsAt))[0];
-  if (later) return { date, label: weekdayLabel(date), title: later.title, startsAt: later.startsAt };
+  // The day's first required meeting, as the job counts from it; once it has started, the next day's.
+  const first = [...today].sort((x, y) => Date.parse(x.startsAt) - Date.parse(y.startsAt))[0];
+  if (first && Date.parse(first.startsAt) > now) return { date, label: weekdayLabel(date), title: first.title, startsAt: first.startsAt };
   return nextMeeting(db, date);
 }
 
@@ -131,14 +132,16 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     } : null,
   } : null;
 
-  const times = passTimes(day.settings, day.meetings, day.zone);
+  const next = meeting ? null : await nextMeeting(db, day.date);
+  // Today's times; without a meeting today, in meeting mode, the next meeting's, which the "no meeting today" card names.
+  const times = passTimes(day.settings, meeting || !next ? day.meetings : [next], day.zone);
   const assignedRun = Boolean(assign && assign.status !== "skipped");
   const filled = live.filter((row) => row.status !== "unfilled").length;
   const doneOf = live.filter((row) => row.status !== "unfilled").length;
   const week = day.settings.period === "week" ? periodKey(day.date, "week") : null;
   return {
     date: day.date, weekday: weekdayLabel(day.date), enabled: day.settings.enabled, dryRun,
-    meeting, nextMeeting: meeting ? null : await nextMeeting(db, day.date),
+    meeting, nextMeeting: next,
     // Today's effective times: in meeting mode, from the first required meeting's start as it is now.
     assignTime: times?.assign ?? day.settings.assignTime, reassignTime: times?.reassign ?? day.settings.reassignTime, timeZone: day.zone,
     assign: passView(assign, assignments), reassign: passView(reassign, assignments),

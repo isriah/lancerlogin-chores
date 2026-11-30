@@ -98,6 +98,6 @@ test("the Schedule tooltip names the time zone and the next meeting's times", ()
   assert.equal(meetingExample(next, -30, 30, "America/Los_Angeles"), "Next meeting: Test build session, Monday, November 30 at 5:00 PM. Chores are assigned at 4:30 PM and absent members replaced at 5:30 PM.");
   // Held inside the day, as the job holds them.
   const late = { ...next, startsAt: "2026-12-01T07:45:00.000Z" };
-  assert.match(meetingExample(late, -30, 60, "America/Los_Angeles")!, /assigned at 11:15 PM and absent members replaced at 11:59 PM/);
+  assert.match(meetingExample(late, -30, 60, "America/Los_Angeles")!, /assigned at 11:15 PM and absent members replaced at 11:55 PM/);
   assert.equal(meetingExample(null, -30, 30, "America/Los_Angeles"), undefined);
 });

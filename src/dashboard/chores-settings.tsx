@@ -86,10 +86,10 @@ function ScheduleCard(props: CardProps) {
   const problem = meeting ? offsetProblem(draft.assign, draft.reassign) : scheduleProblem(draft.assignTime, draft.reassignTime);
   function submit() {
     if (problem) { refuse(problem.field, problem.text); return; }
-    void save({
-      scheduleMode: draft.scheduleMode, assignTime: draft.assignTime, reassignTime: draft.reassignTime, period: draft.period,
-      assignOffsetMinutes: joinOffset(draft.assign.minutes, draft.assign.after), reassignOffsetMinutes: joinOffset(draft.reassign.minutes, draft.reassign.after),
-    }, "Schedule saved.");
+    // Only the fields of the mode on screen: the other mode's saved values stay as they are.
+    void save(meeting
+      ? { scheduleMode: draft.scheduleMode, period: draft.period, assignOffsetMinutes: joinOffset(draft.assign.minutes, draft.assign.after), reassignOffsetMinutes: joinOffset(draft.reassign.minutes, draft.reassign.after) }
+      : { scheduleMode: draft.scheduleMode, period: draft.period, assignTime: draft.assignTime, reassignTime: draft.reassignTime }, "Schedule saved.");
   }
   const bad = (field: string) => invalid === field || problem?.field === field;
   const described = (field: string) => problem?.field === field ? `${ids}problem` : undefined;
