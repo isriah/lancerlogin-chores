@@ -72,6 +72,15 @@ test("settings: times, labels and the Discord channel are checked before they ar
   assert.equal(saved.status, 200);
   assert.deepEqual([saved.body.excludedLabelIds, saved.body.teamLabelIds.sort(), saved.body.revision], [["label-exempt"], ["label-build", "label-code"], settings.body.revision + 1]);
   assert.equal((await save({ dryRun: true })).status, 409, "the revision moved, so the old page is stale");
+  // Pairing: on by default; off keeps the team labels saved, picking sees no teams, and the switch is audited.
+  assert.equal(saved.body.pairTeams, true);
+  assert.equal((await h.admin("PUT", "/settings", { revision: saved.body.revision, pairTeams: "no" })).body.field, "pairTeams");
+  const { loadDay } = await import("../src/run.ts");
+  assert.ok((await loadDay(h.db as any, Date.now())).eligible.some((member) => member.teamLabelIds.length), "pairing on: picking sees team labels");
+  const unpaired = await h.admin("PUT", "/settings", { revision: saved.body.revision, pairTeams: false });
+  assert.deepEqual([unpaired.status, unpaired.body.pairTeams, unpaired.body.teamLabelIds.sort()], [200, false, ["label-build", "label-code"]]);
+  assert.ok((await loadDay(h.db as any, Date.now())).eligible.every((member) => !member.teamLabelIds.length), "pairing off: picking sees no teams");
+  assert.equal(h.test.rows("SELECT 1 FROM audit_log WHERE action='chores.pairing_off'").length, 1);
   const channels = await h.admin("GET", "/discord/channels");
   assert.deepEqual(channels.body, { connected: true, channels: [{ id: "910000000000000002", name: "general", category: null }, { id: "910000000000000001", name: "chores", category: "Build season" }] });
   assert.equal((await h.admin("GET", "/settings", undefined, "operator")).status, 403);

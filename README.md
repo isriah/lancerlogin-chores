@@ -46,7 +46,7 @@ Chores has no People database of its own. Core's people matching (**Settings > I
    - **Relative to the meeting's start time:** each pass runs a number of minutes before or after the start of the day's first required meeting, up to 12 hours either way.
    
    If a meeting moves after chores are assigned, the assignments stay and the replacement time follows the meeting.
-6. Under **Who gets chores and how they're paired**, add the labels whose members never get chores, and the team labels to pair across.
+6. Under **Who gets chores and how they're paired**, add the labels whose members never get chores. Pairing members from different teams is on by default: add the team labels to pair across, or turn **Pair members from different teams** off to pick by turn only.
 7. Under **At the kiosk** (LancerLogin Core 2.1.0-beta.17 or later):
    - **Show members their chore when they check in** adds the chore to the kiosk's welcome screen. It is on by default.
    - **When a member checks out before their chore is Done** is **Let them check out** by default. The other choices:

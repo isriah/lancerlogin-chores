@@ -46,9 +46,9 @@ const api = defineApiModule({
   // Chores at the kiosk (SDK 1.13.0): Core calls these during live kiosk scans and lets the scan through on any error.
   kiosk: { checkIn: kioskCheckIn, checkOut: (context) => kioskCheckOut(context) },
   backup: {
-    version: 3,
+    version: 4,
     tables: {
-      chores_settings: ["installation_id", "enabled", "dry_run", "assign_time", "reassign_time", "period", "season_start", "discord_channel_id", "revision", "updated_ms", "schedule_mode", "assign_offset_minutes", "reassign_offset_minutes", "kiosk_notice", "gate_mode"],
+      chores_settings: ["installation_id", "enabled", "dry_run", "assign_time", "reassign_time", "period", "season_start", "discord_channel_id", "revision", "updated_ms", "schedule_mode", "assign_offset_minutes", "reassign_offset_minutes", "kiosk_notice", "gate_mode", "pair_teams"],
       chores_label_rules: ["installation_id", "label_id", "role", "updated_ms"],
     },
     normalize: normalizeBackup,

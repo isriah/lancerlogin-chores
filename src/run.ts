@@ -64,7 +64,7 @@ export async function loadDay(db: Database, now: number, date?: string): Promise
   ]);
   const members = new Map<string, RosterMember>(roster.map((member) => [member.id, { id: member.id, name: name(member), discordUserId: member.discordUserId ?? null, labelIds: member.labels.map((label) => label.id) }]));
   const expectedIds = new Set((expected ?? []).filter((row) => row.expected).map((row) => row.memberId));
-  const excluded = new Set(settings.excludedLabelIds); const teams = new Set(settings.teamLabelIds);
+  const excluded = new Set(settings.excludedLabelIds); const teams = new Set(settings.pairTeams ? settings.teamLabelIds : []);
   const eligible = [...members.values()].filter((member) => expectedIds.has(member.id) && !member.labelIds.some((id) => excluded.has(id)))
     .map((member) => ({ memberId: member.id, name: member.name, teamLabelIds: member.labelIds.filter((id) => teams.has(id)) }));
   // A member counts as present while their latest required-meeting check-in has not been followed by a check-out.

@@ -18,7 +18,7 @@ export type Settings = {
   /** The kiosk: show members their chore at check-in, and what happens at check-out before the chore is Done. */
   readonly kioskNotice: boolean; readonly gateMode: "off" | "warn" | "block";
   readonly discordChannelId: string | null;
-  readonly excludedLabelIds: readonly string[]; readonly teamLabelIds: readonly string[];
+  readonly excludedLabelIds: readonly string[]; readonly teamLabelIds: readonly string[]; readonly pairTeams: boolean;
   readonly reportingStartDate: string | null;
   readonly timeZone: string;
   readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
@@ -33,7 +33,7 @@ export type ChannelsReply = { readonly connected: true; readonly channels: reado
 export const cardFields = {
   chores: ["enabled", "dryRun"],
   schedule: ["scheduleMode", "assignTime", "reassignTime", "assignOffsetMinutes", "reassignOffsetMinutes", "period"],
-  who: ["excludedLabelIds", "teamLabelIds"],
+  who: ["excludedLabelIds", "teamLabelIds", "pairTeams"],
   discord: ["discordChannelId"],
   kiosk: ["kioskNotice", "gateMode"],
 } as const satisfies Record<string, readonly SettingsField[]>;
