@@ -6,7 +6,7 @@ export type PreviewSlot = { readonly memberId: string | null; readonly name: str
 export type PreviewChore = { readonly choreId: string; readonly name: string; readonly area: string | null; readonly url: string | null; readonly peopleNeeded: number; readonly slots: readonly PreviewSlot[] };
 export type Preview = {
   readonly meeting: { readonly date: string; readonly title: string; readonly startsAt: string } | null;
-  readonly empty: "no_meeting" | "no_chores" | null;
+  readonly empty: "no_meeting" | "catalog_unread" | "no_chores" | null;
   readonly timeZone: string;
   readonly pairTeams: boolean;
   readonly expected: number;
@@ -30,6 +30,7 @@ export function previewIntro(preview: Preview): string {
 /** The dialog's text when there is nothing to pick. */
 export function emptyText(preview: Preview): string {
   if (preview.empty === "no_meeting") return "No required meeting in the next 7 days, so there's nothing to preview.";
+  if (preview.empty === "catalog_unread") return "Chores hasn't read the Chores database from Notion yet. It does within a few minutes of setup; try again shortly.";
   return `No active chore in the Chores database runs on ${shortDay(preview.meeting!.date)}, so there's nothing to preview.`;
 }
 

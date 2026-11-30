@@ -42,18 +42,19 @@ const labelLimit = 100;
 /** Offsets reach at most 12 hours either side of the meeting's start. */
 export const offsetLimit = 720;
 
-type SettingsRow = { enabled: number; revision: number; assignTime: string; reassignTime: string; period: string; channel: string | null; mode: string; assignOffset: number; reassignOffset: number; kioskNotice: number; gateMode: string; pairTeams: number };
+type SettingsRow = { enabled: number; dryRun: number; revision: number; assignTime: string; reassignTime: string; period: string; channel: string | null; mode: string; assignOffset: number; reassignOffset: number; kioskNotice: number; gateMode: string; pairTeams: number };
 
 /** The saved settings and label rules, creating the default row on first read. */
 export async function readSettings(db: Database, now: number): Promise<Settings> {
   await db.prepare(defaultSettingsSql).bind(installationId, now).run();
   const [row, rules] = await Promise.all([
-    db.prepare("SELECT enabled,revision,assign_time AS assignTime,reassign_time AS reassignTime,period,discord_channel_id AS channel,schedule_mode AS mode,assign_offset_minutes AS assignOffset,reassign_offset_minutes AS reassignOffset,kiosk_notice AS kioskNotice,gate_mode AS gateMode,pair_teams AS pairTeams FROM chores_settings WHERE installation_id=?").bind(installationId).first<SettingsRow>(),
+    db.prepare("SELECT enabled,dry_run AS dryRun,revision,assign_time AS assignTime,reassign_time AS reassignTime,period,discord_channel_id AS channel,schedule_mode AS mode,assign_offset_minutes AS assignOffset,reassign_offset_minutes AS reassignOffset,kiosk_notice AS kioskNotice,gate_mode AS gateMode,pair_teams AS pairTeams FROM chores_settings WHERE installation_id=?").bind(installationId).first<SettingsRow>(),
     db.prepare("SELECT label_id AS labelId,role FROM chores_label_rules WHERE installation_id=? ORDER BY label_id").bind(installationId).all<{ labelId: string; role: string }>(),
   ]);
   const ruleRows = rules.results ?? [];
   return {
-    enabled: row?.enabled === 1, dryRun: false, revision: Number(row?.revision ?? 0),
+    // A dry_run still set means migration 0006 hasn't applied yet: treat that installation as off, never as live.
+    enabled: row?.enabled === 1 && row?.dryRun === 0, dryRun: false, revision: Number(row?.revision ?? 0),
     assignTime: row?.assignTime ?? "15:00", reassignTime: row?.reassignTime ?? "15:30", period: row?.period === "day" ? "day" : "week",
     scheduleMode: row?.mode === "meeting" ? "meeting" : "fixed",
     assignOffsetMinutes: Number(row?.assignOffset ?? -30), reassignOffsetMinutes: Number(row?.reassignOffset ?? 30),

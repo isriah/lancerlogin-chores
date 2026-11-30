@@ -55,9 +55,11 @@ export async function step(db: Database, services: JobServices, now: number): Pr
     readSettings(db, now), timeZone(db), readConnection(db),
     db.prepare("SELECT COUNT(*) AS count, MIN(seen_ms) AS oldest FROM chores_catalog WHERE installation_id=? AND active=1").bind(installationId).first<{ count: number; oldest: number | null }>(),
   ]);
-  if (!settings.enabled) return "idle";
   const schema = parseSchema(connection);
   const notionOk = Boolean(schema) && !connection?.rejectionCode;
+  // While off, only the Chores catalogue is kept fresh (a read of Notion), so Preview chores shows the chores as Notion has
+  // them before an Admin turns Chores on. Nothing is picked, written or posted.
+  if (!settings.enabled) return notionOk ? catalogStep(db, services, schema!, connection, now, false) : "idle";
   const date = localDate(now, zone);
 
   // 1. The day's passes, when due. When the catalogue is empty or stale, one sweep of it runs first (finished or failed),
@@ -345,7 +347,7 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
 
 type SyncRow = { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; finishedMs: number | null; watermark: string | null; data: string | null };
 
-const readSync = (db: Database, stream: "catalog" | "done") =>
+export const readSync = (db: Database, stream: "catalog" | "done") =>
   db.prepare("SELECT phase,cursor,next_due_ms AS nextDueMs,started_ms AS startedMs,finished_ms AS finishedMs,watermark,data_json AS data FROM chores_sync WHERE installation_id=? AND stream=?").bind(installationId, stream).first<SyncRow>();
 
 const saveSync = (db: Database, stream: "catalog" | "done", values: { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; watermark?: string | null; data?: string | null; finished?: number }) =>

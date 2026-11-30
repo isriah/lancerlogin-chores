@@ -7,11 +7,11 @@ import { installationId, type Database } from "./http.ts";
 /** Done is copied from Notion every 5 minutes; a copy older than this doesn't decide anything, so the gate lets members out. */
 export const staleDoneMs = 15 * 60_000;
 
-type KioskSettings = { enabled: number; kioskNotice: number; gateMode: string };
+type KioskSettings = { enabled: number; dryRun: number; kioskNotice: number; gateMode: string };
 type Holding = { id: string; choreName: string; area: string | null; done: number; released: number; doneSyncedMs: number | null; logRow: number };
 
 const settingsFor = (db: Database) =>
-  db.prepare("SELECT enabled,kiosk_notice AS kioskNotice,gate_mode AS gateMode FROM chores_settings WHERE installation_id=?").bind(installationId).first<KioskSettings>();
+  db.prepare("SELECT enabled,dry_run AS dryRun,kiosk_notice AS kioskNotice,gate_mode AS gateMode FROM chores_settings WHERE installation_id=?").bind(installationId).first<KioskSettings>();
 
 /** The member's live chore today with its Done copy, whether they were released today, and when Done was last copied. */
 const holdingFor = (db: Database, date: string, memberId: string) =>
@@ -22,7 +22,7 @@ const holdingFor = (db: Database, date: string, memberId: string) =>
     WHERE a.installation_id=? AND a.run_date=? AND a.dry_run=0 AND a.member_id=? AND a.status IN ('assigned','replacement')
     ORDER BY a.created_ms LIMIT 1`).bind(installationId, date, memberId).first<Holding>();
 
-const live = (settings: KioskSettings | null): settings is KioskSettings => Boolean(settings && settings.enabled === 1);
+const live = (settings: KioskSettings | null): settings is KioskSettings => Boolean(settings && settings.enabled === 1 && settings.dryRun === 0);
 const clip = (text: string, length: number) => text.length > length ? `${text.slice(0, length - 1)}…` : text;
 
 /** Check-in: the member's chore today, when the notice is on and Chores is live (dry-run shows nothing at the kiosk). */

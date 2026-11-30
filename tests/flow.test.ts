@@ -175,8 +175,14 @@ test("a Chore log row Notion already has is adopted, not made twice", () => day(
 
 test("Preview chores picks for today's meeting as if every expected member were checked in, and writes nothing", () => day(async (h, notion, today) => {
   const writes = () => ["chores_runs", "chores_crew", "chores_assignments"].map((table) => h.test.rows(`SELECT 1 FROM ${table}`).length).join();
-  await h.drain(); // reads the Chores catalogue (and runs today's passes)
+  // Never turned on: before the job's first read of the Chores database there's nothing to go on; while off the job reads it
+  // (and only that), so the preview works before anyone turns Chores on.
   h.settings({ enabled: false });
+  assert.equal((await h.admin("POST", "/preview", {})).body.empty, "catalog_unread");
+  await h.drain();
+  assert.equal(h.test.rows("SELECT 1 FROM chores_runs").length, 0, "nothing runs while off");
+  assert.ok(h.test.rows("SELECT 1 FROM chores_catalog").length, "the catalogue is read while off");
+  assert.equal((await h.admin("POST", "/today/assign", { date: today })).body.code, "chores_off", "no hand-run pass while off");
   // One member exempt and the others on a team, so the reply names who was left out and why.
   const exempt = members[members.length - 1]!;
   roster.members = members.map((member) => ({ ...member, labels: member.id === exempt.id ? [{ id: "label-exempt", name: "Test Chores exempt" }] : [{ id: "label-build", name: "Test Build" }] }));
@@ -222,13 +228,18 @@ test("migration 0006: an installation on in dry-run is switched off; dry-run is 
   h.test.run("UPDATE chores_settings SET enabled=1,dry_run=1,revision=5");
   apply();
   assert.deepEqual(h.test.rows("SELECT enabled,dry_run AS dryRun,revision FROM chores_settings"), [{ enabled: 0, dryRun: 0, revision: 6 }]);
+  // Before 0006 has applied, a leftover dry_run counts as off: nothing runs and the kiosk shows nothing.
+  h.test.run("UPDATE chores_settings SET enabled=1,dry_run=1");
+  const { readSettings } = await import("../src/admin.ts");
+  assert.equal((await readSettings(h.db as any, Date.now())).enabled, false);
   h.test.run("UPDATE chores_settings SET enabled=1,dry_run=0,revision=5");
   apply();
   assert.deepEqual(h.test.rows("SELECT enabled,dry_run AS dryRun,revision FROM chores_settings"), [{ enabled: 1, dryRun: 0, revision: 5 }], "a live installation stays on");
 }));
 
-test("Chores off does nothing; no meeting skips the day; an uncertain Discord send waits for Retry", () => day(async (h, _notion, today) => {
+test("Chores off picks, writes and posts nothing; no meeting skips the day; an uncertain Discord send waits for Retry", () => day(async (h, _notion, today) => {
   h.settings({ enabled: false });
+  await h.drain(); // while off the job only reads the Chores catalogue
   assert.deepEqual(await h.job(), {});
   assert.equal(h.test.rows("SELECT * FROM chores_runs").length, 0);
   h.settings({ enabled: true });
