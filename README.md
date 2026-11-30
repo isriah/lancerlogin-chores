@@ -2,12 +2,13 @@
 
 A LancerLogin module plugin that assigns rotating shop chores to the members checked in at a meeting, records them in Notion and announces them in Discord.
 
-**Status: v1.2.0.** Chores picks members for the day's chores at each required meeting, replaces anyone who hasn't checked in by the replacement time, records the assignments in the Notion Chore log and announces them in Discord. Admins and Operators follow the day on **Today's chores**; Reports list assignments and each member's chore days.
+**Status: v1.3.0.** Chores picks members for the day's chores at each required meeting, replaces anyone who hasn't checked in by the replacement time, records the assignments in the Notion Chore log and announces them in Discord. Admins and Operators follow the day on **Today's chores**; Reports list assignments and each member's chore days.
 
 **Needs module SDK 1.11.0 or later** (`listLabels`, `reportingStartDate`, `baselineModule`), and Core's Notion connection and people matching. Chores keeps no Notion token of its own. Core saves it in **Settings > Integrations > Notion** and sends every Notion request; Chores names one of its bindings, the databases an Admin chooses for it. Which member is which Notion account is Core's too: Core keeps the Notion People database in step with the roster, and Chores reads the matches from Core.
 
 | Plugin | LancerLogin Core | Module SDK | Module contract |
 | --- | --- | --- | --- |
+| 1.3.x | `>=2.1.0-beta.17 <3.0.0` | `^1.13.0` | 1 |
 | 1.2.x | `>=2.1.0-beta.17 <3.0.0` | `^1.13.0` | 1 |
 | 1.1.x | `>=2.1.0-beta.16 <3.0.0` | `^1.12.0` | 1 |
 | 1.0.x | `>=2.1.0-beta.16 <3.0.0` | `^1.12.0` | 1 |

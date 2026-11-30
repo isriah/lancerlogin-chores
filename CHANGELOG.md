@@ -4,6 +4,25 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.3.0] - 2026-11-30
+
+Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.3.0.md). Migration 0005 adds the pairing switch; migration 0006 retires dry-run and switches off any installation that was on in dry-run; backup version 5.
+
+### Added
+
+- **Preview chores:** who would get which chore at the next required meeting if everyone expected were checked in; saves nothing.
+- **Pair members from different teams** can be turned off.
+- The Schedule card lists this week's meetings that get chores.
+- Chores reads the Chores database while it's off, so the preview is current.
+
+### Changed
+
+- Hand-run passes and reassignments on Today's chores are refused while Chores is off.
+
+### Removed
+
+- Dry-run.
+
 ## [1.2.0] - 2026-11-30
 
 Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.2.0.md). Migration 0004 adds the kiosk settings and the gate log; backup version 3.

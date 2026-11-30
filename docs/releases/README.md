@@ -4,6 +4,7 @@ Every stable or beta release tag has a matching `vX.Y.Z.md` or `vX.Y.Z-beta.N.md
 
 List each release below as `- [vX.Y.Z](vX.Y.Z.md) - one-line summary`.
 
+- [v1.3.0](v1.3.0.md) - Preview chores replaces dry-run; a switch to turn off pairing across teams; this week's meetings on the Schedule card.
 - [v1.2.0](v1.2.0.md) - Chores at the kiosk: your chore at check-in, a check-out reminder or gate with Release, and Done copied every 5 minutes.
 - [v1.1.0](v1.1.0.md) - Chores can run relative to the meeting's start time; tighter settings cards with tooltips; a replacement-pass race fixed.
 - [v1.0.0](v1.0.0.md) - Chores assigns chores: fair picking, the replacement pass, the Chore log, Discord, the Chores page and Reports.
