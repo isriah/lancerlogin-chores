@@ -22,8 +22,9 @@ export type Settings = {
   readonly reportingStartDate: string | null;
   readonly timeZone: string;
   readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
+  readonly weekMeetings: readonly { readonly date: string; readonly title: string; readonly startsAt: string }[] | null;
 };
-export type SettingsField = Exclude<keyof Settings, "revision" | "reportingStartDate" | "timeZone" | "nextMeeting">;
+export type SettingsField = Exclude<keyof Settings, "revision" | "reportingStartDate" | "timeZone" | "nextMeeting" | "weekMeetings">;
 export type Label = { readonly id: string; readonly name: string; readonly active: boolean };
 export type Channel = { readonly id: string; readonly name: string; readonly category: string | null };
 export type ChannelsReply = { readonly connected: true; readonly channels: readonly Channel[] } | { readonly connected: false };
@@ -96,6 +97,17 @@ export function meetingExample(next: Settings["nextMeeting"], assignOffset: numb
   const base = Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
   const at = (offset: number) => { const value = Math.min(23 * 60 + 55, Math.max(0, base + offset)); return clockText(`${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`); };
   return `Next meeting: ${next.title}, ${next.label} at ${clockText(clock)}. Chores are assigned at ${at(assignOffset)} and absent members replaced at ${at(reassignOffset)}.`;
+}
+
+/** The Schedule card's preview of the meetings left this week that chores run for, each day's first required meeting. */
+export function weekText(week: Settings["weekMeetings"], enabled: boolean, timeZone: string): string {
+  if (!week) return "Attendance is unavailable, so this week's meetings can't be shown.";
+  const off = enabled ? "" : " Chores is off, so none of them get chores until it's switched on.";
+  if (!week.length) return "No required meetings are left this week, so no chores run until next week.";
+  const day = (date: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(new Date(`${date}T12:00:00Z`));
+  const items = week.map((meeting) => { const start = Date.parse(meeting.startsAt); return `${day(meeting.date)} (${meeting.title}${Number.isFinite(start) ? `, ${clockText(zoneClock(start, timeZone))}` : ""})`; });
+  const list = items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  return `This week, chores run for ${list}.${off}`;
 }
 
 export const kioskTip = "Done is copied from Notion every 5 minutes, and again within about a minute after the kiosk reminds or stops someone. When the copy is older than 15 minutes, or a kiosk is offline or replaying queued scans, or runs an older version, members check out as usual. Nothing shows at the kiosk while Chores is off or in dry-run.";

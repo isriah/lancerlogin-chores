@@ -8,7 +8,7 @@ import { integrationsLabel, integrationsPath } from "./chores-model.ts";
 import {
   addLabel, addPrompt, availableLabels, cardBody, channelGroups, chips, configurationLabel, configurationPath, discordLabel, discordPath,
   blockTip, joinOffset, kioskTip, labelsLabel, noticeTip, warnTip, labelsPath, listsTip, meetingExample, neverTip, offsetLimit, offsetProblem, pairTip, removeLabel, replaceTip,
-  reportingStartText, savedChannelLabel, savedKey, sameIds, scheduleProblem, scheduleTip, splitOffset,
+  reportingStartText, savedChannelLabel, savedKey, sameIds, scheduleProblem, scheduleTip, splitOffset, weekText,
   type CardId, type Channel, type ChannelsReply, type ChipList, type Label, type Settings,
 } from "./chores-settings-model.ts";
 import { DatabasesCard, WriteCheckCard, useSetupStatus } from "./chores-setup";
@@ -140,6 +140,7 @@ function ScheduleCard(props: CardProps) {
       </div>
     </div>
     {problem && <p className="field-help ch-field-error" id={`${ids}problem`}>{problem.text}</p>}
+    <p className="field-help">{weekText(settings.weekMeetings, settings.enabled, settings.timeZone)}</p>
     <p className="field-help">{reportingStartText(settings.reportingStartDate)} Change it in <AppLink href={configurationPath} navigate={navigate}>{configurationLabel}</AppLink>.</p>
     <CardNoticeView notice={notice} onReload={onReload} />
     <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={submit}>{busy ? "Saving..." : "Save schedule"}</button></div>

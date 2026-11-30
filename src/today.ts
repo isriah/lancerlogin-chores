@@ -37,6 +37,19 @@ export async function upcomingMeeting(db: Database, now: number, date: string) {
   return nextMeeting(db, date);
 }
 
+/** The rest of this Monday-to-Sunday week, today included: each day's first required meeting, the one Chores counts from.
+ * One Attendance read per day, run together. `null` when Attendance is unavailable. */
+export async function weekMeetings(db: Database, date: string) {
+  const weekday = (new Date(`${date}T12:00:00Z`).getUTCDay() + 6) % 7;
+  const days = Array.from({ length: 7 - weekday }, (_, add) => addDays(date, add));
+  const lists = await Promise.all(days.map((day) => meetingsOnLocalDate(db as unknown as D1Database, installationId, day, { requiredOnly: true })));
+  if (lists.some((list) => !list)) return null;
+  return days.flatMap((day, index) => {
+    const first = [...lists[index]!].sort((x, y) => Date.parse(x.startsAt) - Date.parse(y.startsAt))[0];
+    return first ? [{ date: day, title: first.title, startsAt: first.startsAt }] : [];
+  });
+}
+
 async function nextMeeting(db: Database, date: string) {
   for (let add = 1; add <= 7; add++) {
     const day = addDays(date, add);
