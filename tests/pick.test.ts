@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pickingOrder } from "../src/ledger.ts";
-import { planAssignment, planReplacement, replacementOptions, seededTieBreak, type Candidate, type CrewHolder, type LiveHolding, type Slot } from "../src/pick.ts";
+import { planAssignment, planReplacement, planReshuffle, replacementOptions, seededTieBreak, type Candidate, type CrewHolder, type LiveHolding, type Slot } from "../src/pick.ts";
 
 const person = (letter: string, teams: string[] = []): Candidate => ({ memberId: `m-${letter.toLowerCase()}`, name: `Test Student ${letter}`, teamLabelIds: teams });
 const slot = (choreId: string, n = 1): Slot => ({ choreId, choreName: `Test Chore ${choreId}`, slot: n });
@@ -145,4 +145,24 @@ test("replacement options: present, eligible, no chore today, fewest days first;
   // The suggestion is the member the replacement pass would pick for a slot with nobody else on its chore.
   const plan = planReplacement({ ...input, holdings: [holding("h1", "c1", 1, "m-a"), holding("h9", "c9", 1, "m-b")] });
   assert.equal(plan[1]!.replacement?.memberId, options[0]!.memberId);
+});
+
+test("reshuffle: members without a chore go first, holders fill the rest, Done holders stay and absent members aren't picked", () => {
+  const holdings = [holding("h1", "c1", 0, "m-a"), holding("h2", "c2", 0, "m-b"), holding("h3", "c3", 0, "m-c"), holding("h4", "c4", 0, null, "unfilled")];
+  const present = new Set(["m-a", "m-b", "m-c", "m-d", "m-e"]);
+  const plan = planReshuffle({ holdings, present, eligible: [A, B, C, D, E, F], assignedDays: days({ "m-d": 5 }), seed: "s", kept: new Set(["h3"]) });
+  const byId = new Map(plan.map((item) => [item.assignmentId, item]));
+  assert.equal(byId.get("h3")!.outcome, "kept", "C's chore is Done");
+  const picked = plan.filter((item) => item.replacement).map((item) => item.replacement!.memberId);
+  // Three slots move; D and E have no chore and go first (D despite more days), then one of A and B. F isn't checked in.
+  assert.equal(plan.filter((item) => item.outcome !== "kept" || item.assignmentId !== "h3").length, 3);
+  assert.ok(picked.includes("m-d") && picked.includes("m-e"));
+  assert.ok(!picked.includes("m-f") && !picked.includes("m-c"));
+  assert.equal(new Set(picked).size, picked.length, "nobody gets two chores");
+});
+
+test("reshuffle: with too few members checked in, slots go unfilled; a holder drawing their own slot is kept", () => {
+  const holdings = [holding("h1", "c1", 0, "m-a"), holding("h2", "c2", 0, "m-b")];
+  const plan = planReshuffle({ holdings, present: new Set(["m-a"]), eligible: [A, B], assignedDays: new Map(), seed: "s", kept: new Set() });
+  assert.deepEqual(plan.map((item) => item.outcome), ["kept", "unfilled"], "A is the only one checked in and draws c1 again");
 });

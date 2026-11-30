@@ -564,3 +564,56 @@ test("Post updated list waits for the post: refused before it is sent, and witho
   h.test.run("UPDATE chores_settings SET discord_channel_id=NULL");
   assert.equal((await h.admin("POST", "/today/post-list", { date: today })).body.code, "no_channel");
 }));
+
+test("Reshuffle chores: chores not Done move to checked-in members, old log rows are trashed, Discord gets the updated list", () => day(async (h, notion, today) => {
+  await h.drain();
+  const before = live(h, today).filter((row) => row.status === "assigned");
+  assert.equal(before.length, 4);
+  const doneRow = before[0]!;
+  h.test.run("UPDATE chores_assignments SET done=1 WHERE id=?", doneRow.id);
+  attendance.present[today]!.push({ memberId: "m-f", meetingId: "meeting-1", firstCheckInAt: `${today}T20:00:00.000Z`, checkedOut: false });
+  const free = members.map((member) => member.id).filter((id) => !before.some((row) => row.memberId === id));
+  const page = (await h.admin("GET", "/today", undefined, "operator")).body;
+  assert.equal(page.canReshuffle, true);
+  assert.deepEqual(page.reshuffle, { notDone: 3, done: 1, free: 2 });
+
+  h.settings({ enabled: false });
+  assert.equal((await h.admin("POST", "/today/reshuffle", { date: today }, "operator")).body.code, "chores_off");
+  h.settings({ enabled: true });
+  const result = await h.admin("POST", "/today/reshuffle", { date: today }, "operator");
+  assert.equal(result.status, 200, result.text);
+  const { changed, unfilled, kept } = result.body.reshuffled;
+  assert.equal(kept, 1);
+  assert.ok(changed >= 2, `the two members without a chore take one each (changed ${changed})`);
+  assert.equal(unfilled, 0);
+
+  const rows = live(h, today);
+  assert.equal(rows.find((row) => row.id === doneRow.id)!.status, "assigned", "the Done chore keeps its holder");
+  const retired = h.test.rows<{ id: string; notionPageId: string; retiredBy: string }>("SELECT id,notion_page_id AS notionPageId,retired_by AS retiredBy FROM chores_assignments WHERE status='reassigned'");
+  assert.equal(retired.length, changed);
+  assert.ok(retired.every((row) => row.retiredBy === "reshuffle"));
+  const holders = rows.filter((row) => row.status === "assigned" || row.status === "replacement");
+  assert.equal(holders.length, 4);
+  assert.equal(new Set(holders.map((row) => row.memberId)).size, 4, "nobody has two chores");
+  assert.ok(free.every((id) => holders.some((row) => row.memberId === id)), "members without a chore went first");
+
+  await h.drain();
+  assert.ok(retired.every((row) => notion.pages.get(row.notionPageId).in_trash === true), "old Chore log rows are in Notion's trash");
+  assert.equal(logRows(notion).length, 4, "the log shows today's four holders");
+  assert.ok(live(h, today).every((row) => row.status === "reassigned" || row.notionState === "created"));
+  // One updated list, a reply to the post, pinging exactly the holders whose chore changed.
+  assert.equal(h.discord.state.sent.length, 2);
+  const list = h.discord.state.sent[1]!.body;
+  assert.match(list.content, /\(updated\)/);
+  assert.equal(list.message_reference.message_id, h.discord.state.sent[0]!.id);
+  const moved = live(h, today).filter((row) => row.status === "replacement").map((row) => members.find((member) => member.id === row.memberId)!.discordUserId).filter(Boolean).sort();
+  assert.deepEqual([...list.allowed_mentions.users].sort(), moved);
+  // Reshuffled-away holdings don't count as chore days.
+  const { daysAssigned } = await import("../src/run.ts");
+  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const counted = await daysAssigned(h.db as any, { date: tomorrow, seasonStart: null });
+  assert.equal([...counted.values()].reduce((sum, value) => sum + value, 0), 4);
+
+  h.test.run("UPDATE chores_assignments SET done=1 WHERE status IN ('assigned','replacement')");
+  assert.equal((await h.admin("POST", "/today/reshuffle", { date: today }, "operator")).body.code, "nothing_to_reshuffle");
+}));

@@ -149,6 +149,38 @@ export function planReplacement(input: ReplacementInput): ReplacementPlan[] {
   });
 }
 
+/**
+ * Reshuffle chores: every slot not `kept` (Done) gets a new holder from members checked in now. Members without a chore
+ * today come first, then the holders being reshuffled, each group fewest assigned days first with seeded ties; pairing
+ * across teams applies as in the other passes. A slot nobody is left for is unfilled. `kept` holders keep their chore and
+ * are not picked again. An outcome "kept" here means the same member drew the same slot, so nothing changes.
+ */
+export function planReshuffle(input: ReplacementInput & { kept: ReadonlySet<string> }): ReplacementPlan[] {
+  const candidates = byMember(input.eligible.filter((candidate) => input.present.has(candidate.memberId)));
+  const ranked = pickingOrder([...candidates.keys()], input.assignedDays, seededTieBreak(input.seed));
+  const moving = new Set(input.holdings.filter((holding) => isLive(holding) && !input.kept.has(holding.assignmentId)).map((holding) => holding.memberId!));
+  const order = [...ranked.filter((memberId) => !moving.has(memberId)), ...ranked.filter((memberId) => moving.has(memberId))];
+  const used = new Set<string>();
+  const onChore = new Map<string, string[]>();
+  for (const holding of input.holdings) {
+    if (!isLive(holding) || !input.kept.has(holding.assignmentId)) continue;
+    used.add(holding.memberId);
+    onChore.set(holding.choreId, [...(onChore.get(holding.choreId) ?? []), holding.memberId]);
+  }
+  const teamsKnown = new Map(candidates);
+  for (const candidate of input.eligible) if (!teamsKnown.has(candidate.memberId)) teamsKnown.set(candidate.memberId, candidate);
+  return input.holdings.map((holding): ReplacementPlan => {
+    if (input.kept.has(holding.assignmentId)) return { assignmentId: holding.assignmentId, outcome: "kept", replacement: null };
+    const people = onChore.get(holding.choreId) ?? [];
+    const pick = choose(order, used, teamsKnown, people);
+    if (!pick) return { assignmentId: holding.assignmentId, outcome: "unfilled", replacement: null };
+    used.add(pick.memberId);
+    onChore.set(holding.choreId, [...people, pick.memberId]);
+    if (pick.memberId === holding.memberId) return { assignmentId: holding.assignmentId, outcome: "kept", replacement: null };
+    return { assignmentId: holding.assignmentId, outcome: "replaced", replacement: { memberId: pick.memberId, name: pick.name } };
+  });
+}
+
 /** Options for one slot: present, eligible, no live chore today, fewest days first, seeded ties. First is the suggestion. */
 export function replacementOptions(input: ReplacementInput): { memberId: string; name: string; days: number }[] {
   const { candidates, order, used } = replacementPool(input);
