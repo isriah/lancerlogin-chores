@@ -69,8 +69,14 @@ export function postTitle(date: string): string {
   return `Chores – ${new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(at).replace(",", "")}`;
 }
 
-/** The assignment post. Discord's 2000-character limit is kept by shortening the list with "…N more chores". */
-export function assignmentPost(date: string, lines: readonly PostLine[]): { content: string; users: string[] } {
+/** The updated list's title: "Chores – Mon Nov 30 (updated)". */
+export const updatedTitle = (date: string) => `${postTitle(date)} (updated)`;
+
+/**
+ * The assignment post, or an updated list with `title`. Discord's 2000-character limit is kept by shortening the list with
+ * "…N more chores". Only people with a Discord user ID are mentioned; an updated list leaves it off people already pinged.
+ */
+export function assignmentPost(date: string, lines: readonly PostLine[], title = postTitle(date)): { content: string; users: string[] } {
   const users = new Set<string>();
   const rendered = lines.map((line) => {
     for (const item of line.people) if (item.discordUserId && /^\d{17,20}$/.test(item.discordUserId)) users.add(item.discordUserId);
@@ -78,7 +84,7 @@ export function assignmentPost(date: string, lines: readonly PostLine[]): { cont
     const missing = line.unfilled ? `${people ? " · " : ""}${line.unfilled} unfilled` : "";
     return `• ${chore(line.choreName, line.url)} – ${people}${missing}`;
   });
-  return { content: fit(`**${postTitle(date)}**`, rendered), users: [...users] };
+  return { content: fit(`**${title}**`, rendered), users: [...users] };
 }
 
 /** The replacement reply: only what changed. Absent members are named, never pinged. */

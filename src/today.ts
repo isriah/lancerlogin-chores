@@ -3,8 +3,9 @@
 import { listNotionPeopleAccounts, meetingsOnLocalDate, type D1Database } from "@lancerlogin/module-sdk/api";
 import { readSettings } from "./admin.ts";
 import { type AdminRouteContext, readConnection, refusalProblem } from "./connection.ts";
-import { channelInfo, postTitle } from "./discord.ts";
+import { channelInfo, postTitle, updatedTitle } from "./discord.ts";
 import { installationId, json, object, refuse, type Database } from "./http.ts";
+import { latestList, listInFlight, listPending, mentionedBefore, mentionEvents } from "./repost.ts";
 import { assignPass, loadDay, periodKey, reassignSlot, replacementPass, slotOptions, type Day, type PassResult } from "./run.ts";
 import { passTimes } from "./schedule.ts";
 
@@ -80,13 +81,14 @@ const passView = (run: RunRow | undefined, rows: readonly AssignmentRow[]) => {
 /** The whole Today's chores state for one day. */
 export async function todayView(context: AdminRouteContext, db: Database, now: number, given?: Day) {
   const day = given ?? await loadDay(db, now);
-  const [runs, rows, people, connection, gates] = await Promise.all([
+  const [runs, rows, people, connection, gates, events] = await Promise.all([
     db.prepare("SELECT pass,status,trigger,created_ms AS createdMs,skip_reason AS skipReason,shortfall,discord_state AS discordState,discord_message_id AS discordMessageId,updated_ms AS updatedMs FROM chores_runs WHERE installation_id=? AND run_date=? AND dry_run=0").bind(installationId, day.date).all<RunRow>(),
     db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,done,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot,created_ms")
       .bind(installationId, day.date).all<AssignmentRow>(),
     listNotionPeopleAccounts(db as unknown as D1Database, installationId).catch(() => undefined),
     readConnection(db),
     db.prepare("SELECT member_id AS memberId,kind,created_ms AS createdMs FROM chores_gate_events WHERE installation_id=? AND run_date=?").bind(installationId, day.date).all<{ memberId: string; kind: string; createdMs: number }>(),
+    mentionEvents(db, day.date),
   ]);
   const runRows = runs.results ?? []; const assignments = rows.results ?? [];
   // The kiosk gate today, per member: when they were first refused, and when a coach released them.
@@ -158,6 +160,18 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     } : null,
   } : null;
 
+  // Post updated list: today's chores as they stand, as a reply to the post. Mentions only members no post pinged yet.
+  const listPost = latestList(events.results ?? []);
+  const pinged = mentionedBefore(runRows, assignments, events.results ?? []);
+  const listLines = new Map<string, { choreName: string; url: string | null; people: { name: string; mention: boolean }[]; unfilled: number }>();
+  for (const row of live) {
+    const line = listLines.get(row.choreId) ?? { choreName: row.choreName, url: urls.get(row.choreId) ?? null, people: [], unfilled: 0 };
+    if (row.memberId || row.memberName) { const who = person(row.memberId, row.memberName); line.people.push({ name: who.name, mention: who.mention && !pinged.has(row.memberId ?? "") }); } else line.unfilled++;
+    listLines.set(row.choreId, line);
+  }
+  const posted = Boolean(day.settings.discordChannelId && assign?.discordState === "sent" && assign.discordMessageId);
+  const listPreview = posted && live.length ? { title: updatedTitle(day.date), lines: [...listLines.values()] } : null;
+
   const next = meeting ? null : await nextMeeting(db, day.date);
   // Today's times; without a meeting today, in meeting mode, the next meeting's, which the "no meeting today" card names.
   const times = passTimes(day.settings, meeting || !next ? day.meetings : [next], day.zone);
@@ -181,6 +195,8 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     notionProblem: notionProblems[refusalProblem(connection) ?? ""] ?? null,
     canRunAssign: Boolean(meeting) && !assign,
     canRunReassign: assignedRun && !reassign,
+    listPost, listPreview,
+    canPostList: day.settings.enabled && Boolean(listPreview) && listPost?.state !== "pending",
   };
 }
 
@@ -211,7 +227,7 @@ export async function todayRoute(context: AdminRouteContext, path: string): Prom
   if (method !== "POST") return undefined;
   const input = object(await context.json(2048));
   // While Chores is off nothing is picked or moved by hand: a run saved now would be delivered once it's turned on.
-  if (path === "/today/assign" || path === "/today/reassign" || path === "/today/reassign-slot") {
+  if (path === "/today/assign" || path === "/today/reassign" || path === "/today/reassign-slot" || path === "/today/post-list") {
     if (!(await readSettings(db, now)).enabled) return refuse(409, "chores_off", "Chores is off. An Admin can turn it on in Settings > Chores.");
   }
   if (path === "/today/assign" || path === "/today/reassign") {
@@ -237,6 +253,18 @@ export async function todayRoute(context: AdminRouteContext, path: string): Prom
     if (!holding) return refuse(409, "stale", "This member has no chore left to release today. Reload the page.");
     await db.prepare("INSERT OR IGNORE INTO chores_gate_events(installation_id,id,run_date,member_id,assignment_id,kind,actor_user_id,created_ms) VALUES (?,?,?,?,?,'released',?,?)")
       .bind(installationId, crypto.randomUUID(), day.date, input.memberId, holding.id, userId, now).run();
+    return json(await todayView(context, db, now, day));
+  }
+  if (path === "/today/post-list") {
+    const day = await loadDay(db, now);
+    if (input.date !== day.date) return refuse(409, "stale", "The day changed since the page loaded. Reload to see today's chores.");
+    if (!day.settings.discordChannelId) return refuse(409, "no_channel", "No Discord channel is chosen. An Admin can choose one in Settings > Chores.");
+    const assign = await db.prepare("SELECT discord_state AS state,discord_message_id AS messageId FROM chores_runs WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0").bind(installationId, day.date).first<{ state: string; messageId: string | null }>();
+    if (assign?.state !== "sent" || !assign.messageId) return refuse(409, "not_posted", "Today's chores haven't been posted to Discord yet, so there's nothing to reply to.");
+    // One at a time: refused while another updated list is still waiting or being sent. IDs and the date only.
+    const result = await db.prepare(`INSERT INTO chores_events(installation_id,id,kind,actor_user_id,run_date,detail_json,created_ms) SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM chores_events WHERE installation_id=? AND kind IN (${listInFlight.map(() => "?").join(",")}) AND run_date=?)`)
+      .bind(installationId, crypto.randomUUID(), listPending, userId, day.date, JSON.stringify({ date: day.date }), now, installationId, ...listInFlight, day.date).run();
+    if (result.meta?.changes !== 1) return refuse(409, "already_posting", "An updated list is already being posted. Reload the page.");
     return json(await todayView(context, db, now, day));
   }
   if (path === "/today/retry-discord") {
