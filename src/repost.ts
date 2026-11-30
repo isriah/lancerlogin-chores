@@ -20,12 +20,12 @@ export function mentionEvents(db: Database, date: string) {
     .bind(installationId, date).all<ListEvent>();
 }
 
-const parse = (detail: string | null) => { try { return JSON.parse(detail ?? "{}") as { to?: string; chore?: string; slot?: number; sentMs?: number }; } catch { return {}; } };
+const parse = (detail: string | null) => { try { return JSON.parse(detail ?? "{}") as { to?: string; chore?: string; slot?: number; sentMs?: number; coveredMs?: number }; } catch { return {}; } };
 
 /**
  * Which of the day's assignment rows a post has already announced, by row ID. A post Discord did not confirm counts as
  * sent, so nobody is pinged twice. The assignment post announced the rows it made, the replacement reply the rows it
- * made, a hand reassignment's reply its new holder's row, and an updated list every row made before it was sent.
+ * made, a hand reassignment's reply its new holder's row, and an updated list every row it read (made up to its newest row).
  */
 export function announcedRows(runs: readonly ListRun[], rows: readonly ListRow[], events: readonly ListEvent[]): Set<string> {
   const out = new Set<string>();
@@ -39,8 +39,10 @@ export function announcedRows(runs: readonly ListRun[], rows: readonly ListRow[]
     if (event.kind.startsWith("reassign.slot.") && detail.to) {
       for (const row of rows) if (row.memberId === detail.to && row.choreId === detail.chore && row.slot === detail.slot && row.status !== "assigned") out.add(row.id);
     }
-    if ((event.kind === "list.discord_sent" || event.kind === "list.discord_uncertain") && typeof detail.sentMs === "number") {
-      for (const row of rows) if (row.memberId && row.createdMs <= detail.sentMs) out.add(row.id);
+    // The rows the list read, by the newest one's time; an older list without it, by when it was claimed.
+    const covered = detail.coveredMs ?? detail.sentMs;
+    if ((event.kind === "list.discord_sent" || event.kind === "list.discord_uncertain") && typeof covered === "number") {
+      for (const row of rows) if (row.memberId && row.createdMs <= covered) out.add(row.id);
     }
   }
   return out;

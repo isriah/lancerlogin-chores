@@ -272,9 +272,9 @@ export async function reshufflePass(db: Database, day: Day, actor: string, now: 
   // The updated list, when the day's post is out or still to go out (the list waits for it), unless one is already waiting:
   // that one reads the rows when it sends. A list being sent right now doesn't count, so these changes get their own.
   if (posts(day.settings)) statements.push(db.prepare(`INSERT INTO chores_events(installation_id,id,kind,actor_user_id,run_date,detail_json,created_ms) SELECT ?,?,'list.discord_pending',?,?,?,? WHERE EXISTS (SELECT 1 FROM chores_runs WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND discord_state IN ('pending','uncertain','sent'))
-    AND EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND created_ms=? AND status='replacement')
+    AND EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND (created_ms=? AND status='replacement' OR retired_by='reshuffle' AND updated_ms=?))
     AND NOT EXISTS (SELECT 1 FROM chores_events WHERE installation_id=? AND kind='list.discord_pending' AND run_date=?)`)
-    .bind(installationId, crypto.randomUUID(), actor, day.date, JSON.stringify({ date: day.date }), now, installationId, day.date, installationId, day.date, now, installationId, day.date));
+    .bind(installationId, crypto.randomUUID(), actor, day.date, JSON.stringify({ date: day.date }), now, installationId, day.date, installationId, day.date, now, now, installationId, day.date));
   if (!moving.length) return { ok: true, changed: 0, unfilled: 0, kept: kept.size };
   try { await db.batch(statements); }
   catch { return { ok: false, code: "stale" }; }

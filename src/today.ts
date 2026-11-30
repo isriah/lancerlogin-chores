@@ -150,7 +150,7 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
   }
   // The reply names what the replacement pass made, not later hand moves or a reshuffle.
   const replacements = reassign ? assignments.filter((row) => row.status === "replacement" && row.createdMs === reassign.createdMs) : [];
-  const unfilledAfter = reassign ? live.filter((row) => row.status === "unfilled" && replaced.has(`${row.choreId}:${row.slot}`)) : [];
+  const unfilledAfter = reassign ? live.filter((row) => row.status === "unfilled" && row.createdMs === reassign.createdMs && replaced.has(`${row.choreId}:${row.slot}`)) : [];
   const unfilledCounts = new Map<string, number>(); for (const row of unfilledAfter) unfilledCounts.set(row.choreName, (unfilledCounts.get(row.choreName) ?? 0) + 1);
   const preview = assign && assign.status !== "skipped" ? {
     title: postTitle(day.date), lines: [...byChore.values()], sentAtMs: assign.discordState === "sent" ? assign.updatedMs : null,

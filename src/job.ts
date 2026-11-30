@@ -241,6 +241,9 @@ async function listStep(db: Database, services: JobServices, settings: Settings,
   catch (error) { await db.prepare("UPDATE chores_events SET kind=?,detail_json=json_remove(detail_json,'$.sentMs') WHERE installation_id=? AND id=? AND kind=?").bind(listPending, installationId, list.id, listSending).run(); throw error; }
   const [runs, rows, events, catalog, discordIds] = read;
   const all = rows.results ?? [];
+  // The newest row this list shows: rows made after it (a reshuffle committing meanwhile) are left for the next list.
+  const coveredMs = Math.max(0, ...all.map((row) => row.createdMs));
+  await db.prepare("UPDATE chores_events SET detail_json=json_set(detail_json,'$.coveredMs',?) WHERE installation_id=? AND id=?").bind(coveredMs, installationId, list.id).run();
   const live = all.filter((row) => row.status !== "reassigned");
   const assign = (runs.results ?? []).find((run) => run.pass === "assign");
   if (!live.length || !assign?.messageId) { await markEvent(db, list.id, "list.discord_skipped"); return "worked"; }
