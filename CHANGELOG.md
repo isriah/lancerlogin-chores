@@ -4,6 +4,23 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.1.0] - 2026-11-29
+
+Requires LancerLogin Core `>=2.1.0-beta.16 <3.0.0` (module SDK `^1.12.0`). [Release notes](docs/releases/v1.1.0.md). Migration 0003 adds the meeting-relative schedule to `chores_settings`; backup version 2.
+
+### Added
+
+- **When chores run:** at fixed times of day, or relative to the start of the day's first required meeting, with an offset before or after it for each pass.
+
+### Changed
+
+- The Schedule and label cards keep only their controls, with explanations in info tooltips.
+- The label card is "Who gets chores and how they're paired", with "Pair across these teams".
+
+### Fixed
+
+- The replacement pass takes an absent member off their chore and leaves the slot unfilled when the member picked to replace them was hand-assigned another chore at the same moment.
+
 ## [1.0.0] - 2026-11-29
 
 Requires LancerLogin Core `>=2.1.0-beta.16 <3.0.0` (module SDK `^1.12.0`). [Release notes](docs/releases/v1.0.0.md).
