@@ -1,11 +1,11 @@
 // /chores, Today's chores, for Admins and Operators: today's run, the assignments grouped by chore, and the dialogs to
-// reassign one slot, run the replacement now and preview the Discord message. The words live in chores-today-model.ts.
+// reassign one slot, run the replacement now, preview the Discord message and post an updated list. The words live in chores-today-model.ts.
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AppLink, type DashboardNavigate, type DashboardRole } from "@lancerlogin/module-sdk/dashboard";
 import { RequestError, adminRoute, errorText, request } from "./chores-http.ts";
 import {
   assignmentLine, catalogueSummary, checkedInText, choreLogLine, choresSettingsPath, clockText, crewText, discordLine, groupAssignments,
-  nextMeetingText, notCheckedIn, notionIntegrationsLabel, optionLabel, personCell, previewBlocks, previewStatus,
+  listBlock, listIntro, nextMeetingText, notCheckedIn, notionIntegrationsLabel, optionLabel, personCell, previewBlocks, previewStatus,
   replacementLine, rowAction, runPill, safeUrl, statusPills, summaryTiles, timeRange, todayStage, unmatchedText,
   gatePill, type Assignment, type PassName, type ReassignOptions, type Segment, type Today,
 } from "./chores-today-model.ts";
@@ -15,7 +15,7 @@ const todayRoute = `${adminRoute}/today`;
 const integrationsPath = "/settings/integrations";
 
 type Navigate = DashboardNavigate;
-type OpenDialog = { readonly kind: "reassign"; readonly row: Assignment } | { readonly kind: "release"; readonly row: Assignment } | { readonly kind: "preview" } | { readonly kind: "replace" };
+type OpenDialog = { readonly kind: "reassign"; readonly row: Assignment } | { readonly kind: "release"; readonly row: Assignment } | { readonly kind: "preview" } | { readonly kind: "replace" } | { readonly kind: "list" };
 
 function ChoreName({ name, url }: { name: string; url: string | null }) {
   const safe = safeUrl(url);
@@ -25,7 +25,7 @@ function ChoreName({ name, url }: { name: string; url: string | null }) {
 /** The page polls while something is about to change (writing to Notion, posting to Discord), and slowly otherwise. */
 function pollMs(today: Today | undefined): number {
   if (!today) return 0;
-  const busy = [today.assign, today.reassign].some((pass) => pass && (pass.status === "planned" || pass.status === "delivering" || pass.discord.state === "pending"));
+  const busy = [today.assign, today.reassign].some((pass) => pass && (pass.status === "planned" || pass.status === "delivering" || pass.discord.state === "pending")) || today.listPost?.state === "pending";
   return busy ? 15_000 : 120_000;
 }
 
@@ -83,7 +83,7 @@ export function ChoresToday({ role, navigate }: { role: DashboardRole; navigate:
     {stage === "off-day"
       ? <NoMeetingCard today={today} />
       : <>
-        <RunCard today={today} busy={busy} onAssign={() => void runAssign()} onReplace={() => setDialog({ kind: "replace" })} onPreview={() => setDialog({ kind: "preview" })} onRetry={(pass) => void retry(pass)} />
+        <RunCard today={today} busy={busy} onAssign={() => void runAssign()} onReplace={() => setDialog({ kind: "replace" })} onPreview={() => setDialog({ kind: "preview" })} onRetry={(pass) => void retry(pass)} onPostList={() => setDialog({ kind: "list" })} />
         {stage === "before" && <CatalogueCard today={today} />}
         {stage !== "before" && <>
           <UnmatchedNotice today={today} admin={admin} navigate={navigate} />
@@ -94,6 +94,7 @@ export function ChoresToday({ role, navigate }: { role: DashboardRole; navigate:
     {dialog?.kind === "release" && <ReleaseDialog today={today} row={dialog.row} onClose={() => setDialog(undefined)} onDone={(next, text) => { accept(next); setDialog(undefined); setResult({ notice: { tone: "success", content: text }, key: Date.now() }); }} onStale={() => void load()} />}
     {dialog?.kind === "replace" && <ReplaceDialog today={today} onClose={() => setDialog(undefined)} onDone={(next) => { accept(next); setDialog(undefined); setResult({ notice: { tone: "success", content: "The replacement ran." }, key: Date.now() }); }} onStale={() => void load()} />}
     {dialog?.kind === "preview" && today.preview && <PreviewDialog today={today} onClose={() => setDialog(undefined)} />}
+    {dialog?.kind === "list" && today.listPreview && <PostListDialog today={today} onClose={() => setDialog(undefined)} onDone={(next) => { accept(next); setDialog(undefined); setResult({ notice: { tone: "success", content: "The updated list will be posted in a minute or two." }, key: Date.now() }); }} onStale={() => void load()} />}
   </section>;
 }
 
@@ -106,7 +107,7 @@ function NoMeetingCard({ today }: { today: Today }) {
   </section>;
 }
 
-function RunCard({ today, busy, onAssign, onReplace, onPreview, onRetry }: { today: Today; busy: "assign" | PassName | null; onAssign: () => void; onReplace: () => void; onPreview: () => void; onRetry: (pass: PassName) => void }) {
+function RunCard({ today, busy, onAssign, onReplace, onPreview, onRetry, onPostList }: { today: Today; busy: "assign" | PassName | null; onAssign: () => void; onReplace: () => void; onPreview: () => void; onRetry: (pass: PassName) => void; onPostList: () => void }) {
   const ids = useId();
   const meeting = today.meeting!;
   const pill = runPill(today);
@@ -124,9 +125,10 @@ function RunCard({ today, busy, onAssign, onReplace, onPreview, onRetry }: { tod
         {discord.retry && <> <button className="ui-button ch-inline-button" type="button" disabled={busy !== null} onClick={() => onRetry(discord.retry!)}>{busy === discord.retry ? "Retrying..." : "Retry"}</button></>}
       </dd></div>
     </dl>
-    {(today.canRunAssign || today.canRunReassign) && <div className="module-actions">
+    {(today.canRunAssign || today.canRunReassign || today.canPostList) && <div className="module-actions">
       {today.canRunAssign && <button className="ui-button ui-button--primary" type="button" disabled={busy !== null || !today.enabled} onClick={onAssign}>{busy === "assign" ? "Assigning..." : "Run assignment now"}</button>}
       {today.canRunReassign && <button className="ui-button" type="button" aria-haspopup="dialog" disabled={busy !== null || !today.enabled} onClick={onReplace}>Run replacement now</button>}
+      {today.canPostList && <button className="ui-button" type="button" aria-haspopup="dialog" disabled={busy !== null} onClick={onPostList}>Post updated list</button>}
     </div>}
   </section>;
 }
@@ -302,6 +304,32 @@ function ReplaceDialog({ today, onClose, onDone, onStale }: { today: Today; onCl
     <div className="dialog-actions module-actions">
       <button className="ui-button" type="button" disabled={busy} onClick={onClose}>Cancel</button>
       <button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void run()}>{busy ? "Running..." : "Run the replacement"}</button>
+    </div>
+  </Dialog>;
+}
+
+function PostListDialog({ today, onClose, onDone, onStale }: { today: Today; onClose: () => void; onDone: (today: Today) => void; onStale: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const block = listBlock(today)!;
+  const intro = listIntro(today);
+  async function post() {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { onDone(await request<Today>(`${todayRoute}/post-list`, "POST", { date: today.date })); }
+    catch (caught) { setError(errorText(caught, "The updated list could not be posted.")); if (caught instanceof RequestError && caught.status === 409) onStale(); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title="Post the updated list?" busy={busy} onClose={onClose}>
+    <p>{intro.where} {intro.pings}</p>
+    <div className="ch-discord">
+      <strong>{block.heading}</strong>
+      {block.lines.map((line, lineIndex) => <div key={lineIndex}>{line.map((segment, index) => <SegmentView key={index} segment={segment} />)}</div>)}
+    </div>
+    {error && <Notice notice={{ tone: "error", content: error }} focusKey={error} />}
+    <div className="dialog-actions module-actions">
+      <button className="ui-button" type="button" disabled={busy} onClick={onClose}>Cancel</button>
+      <button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void post()}>{busy ? "Posting..." : "Post updated list"}</button>
     </div>
   </Dialog>;
 }

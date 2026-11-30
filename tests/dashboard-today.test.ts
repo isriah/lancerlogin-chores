@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  assignmentLine, catalogueSummary, gatePill, channelText, choreLogLine, clockText, crewText, discordLine, groupAssignments, nextMeetingText,
+  assignmentLine, catalogueSummary, gatePill, channelText, choreLogLine, clockText, crewText, discordLine, groupAssignments, listBlock, listIntro, nextMeetingText,
   notCheckedIn, optionLabel, personCell, previewBlocks, previewStatus, replacementLine, rowAction, runPill, safeUrl, summaryTiles,
   timeRange, todayStage, unmatchedText, type Assignment, type Pass, type Preview, type Today,
 } from "../src/dashboard/chores-today-model.ts";
@@ -28,7 +28,7 @@ const today = (overrides: Partial<Today> = {}): Today => ({
   counts: { slots: 15, filled: 0, unfilled: 0, expected: 18, checkedIn: 9, done: 0, doneOf: 0 },
   chores: [{ id: "c1", name: "Classroom", area: "Classroom", peopleNeeded: 2, url: null }, { id: "c2", name: "Tool wall", area: null, peopleNeeded: 1, url: null }],
   assignments: [], unmatched: [], crewLabel: "Week crew, Nov 30 to Dec 6", channel: { id: "ch1", name: "chores" }, preview: null,
-  notionProblem: null, canRunAssign: true, canRunReassign: false, ...overrides,
+  notionProblem: null, canRunAssign: true, canRunReassign: false, listPost: null, listPreview: null, canPostList: false, ...overrides,
 });
 
 test("times read as the installation's clock: HH:MM settings, timestamps and meeting ranges", () => {
@@ -173,4 +173,23 @@ test("the kiosk gate's pill: released wins over blocked, in the installation's t
   assert.deepEqual(gatePill({ gate: { blockedMs: blocked, releasedMs: null } }, zone), { label: "Blocked at check-out " + new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: zone }).format(blocked), tone: "warning" });
   assert.equal(gatePill({ gate: { blockedMs: blocked, releasedMs: blocked + 60_000 } }, zone)?.tone, "success");
   assert.match(gatePill({ gate: { blockedMs: blocked, releasedMs: blocked + 60_000 } }, zone)!.label, /^Released at /);
+});
+
+test("Post updated list: the Discord line, the dialog's words and its message", () => {
+  const listed = today({
+    assign: pass(), canPostList: true,
+    listPreview: { title: "Chores – Mon Nov 30 (updated)", lines: [
+      { choreName: "Classroom", url: null, people: [{ name: "Test Student A", mention: false }, { name: "Test Student C", mention: true }], unfilled: 0 },
+      { choreName: "Tool wall", url: null, people: [], unfilled: 1 },
+    ] },
+  });
+  assert.deepEqual(listIntro(listed), { where: "Replies to today's post in #chores with today's chores as they stand now.", pings: "Pings only members not mentioned before: Test Student C." });
+  const block = listBlock(listed)!;
+  assert.equal(block.heading, "Chores – Mon Nov 30 (updated)");
+  assert.deepEqual(block.lines[0]!.filter((segment) => segment.kind === "mention"), [{ kind: "mention", text: "@Test Student C" }]);
+  assert.equal(listIntro(today({ listPreview: { title: "x", lines: [{ choreName: "Classroom", url: null, people: [{ name: "Test Student A", mention: false }], unfilled: 0 }] } })).pings,
+    "Pings no one: everyone listed was already mentioned today or has no Discord account linked.");
+  assert.equal(discordLine(today({ assign: pass(), listPost: { state: "sent", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; updated list posted at 3:31 PM");
+  assert.equal(discordLine(today({ assign: pass(), listPost: { state: "pending", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; posting the updated list");
+  assert.equal(discordLine(today({ assign: pass(), listPost: { state: "failed", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; the updated list failed");
 });

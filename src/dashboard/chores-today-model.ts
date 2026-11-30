@@ -58,6 +58,11 @@ export type Today = {
   readonly notionProblem: string | null;
   readonly canRunAssign: boolean;
   readonly canRunReassign: boolean;
+  /** The day's latest updated list, if one was asked for. */
+  readonly listPost: { readonly state: "pending" | "sent" | "uncertain" | "failed" | "skipped"; readonly atMs: number } | null;
+  /** What Post updated list would send now: mention is true only for members no post of the day pinged yet. */
+  readonly listPreview: { readonly title: string; readonly lines: Preview["lines"] } | null;
+  readonly canPostList: boolean;
 };
 export type ReassignOption = { readonly memberId: string; readonly name: string; readonly days: number };
 export type ReassignOptions = {
@@ -229,6 +234,13 @@ export function discordLine(today: Today): DiscordLine {
     else if (reply.state === "uncertain") { parts.push("Discord did not confirm the reply with the changes"); retry ??= "reassign"; }
     else if (reply.state === "failed") { parts.push("the reply with the changes failed"); retry ??= "reassign"; }
   }
+  const list = today.listPost;
+  if (list) {
+    if (list.state === "sent") parts.push(`updated list posted${at(list.atMs)}`);
+    else if (list.state === "pending") parts.push("posting the updated list");
+    else if (list.state === "uncertain") parts.push("Discord did not confirm the updated list");
+    else if (list.state === "failed") parts.push("the updated list failed");
+  }
   return { text: parts.join("; "), retry, preview };
 }
 
@@ -357,6 +369,21 @@ export function previewBlocks(preview: Preview, timeZone: string): PreviewBlock[
     blocks.push({ heading, lines });
   }
   return blocks;
+}
+
+/** Post updated list: the message it would send, as one block. */
+export function listBlock(today: Today): PreviewBlock | undefined {
+  const list = today.listPreview;
+  return list ? previewBlocks({ title: list.title, lines: list.lines, sentAtMs: null, reply: null }, today.timeZone)[0] : undefined;
+}
+
+/** Post updated list: where it goes and who it pings. */
+export function listIntro(today: Today): { where: string; pings: string } {
+  const names = (today.listPreview?.lines ?? []).flatMap((line) => line.people.filter((person) => person.mention).map((person) => person.name));
+  return {
+    where: `Replies to today's post in ${channelText(today.channel)} with today's chores as they stand now.`,
+    pings: names.length ? `Pings only members not mentioned before: ${names.join(", ")}.` : "Pings no one: everyone listed was already mentioned today or has no Discord account linked.",
+  };
 }
 
 /** The line above the message: where it went, or would go. */

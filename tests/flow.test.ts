@@ -494,3 +494,73 @@ test("kiosk: the check-in notice, Remind, Don't let them, Release, and every cas
   h.test.run("UPDATE chores_settings SET gate_mode='off'");
   assert.equal((await h.admin("POST", "/today/release", { date: today, memberId: holder.memberId })).status, 409, "nothing to release while not blocking");
 }));
+
+test("Post updated list: a reply with today's chores as they stand, pinging only members no post mentioned yet", () => day(async (h, _notion, today) => {
+  await h.drain();
+  assert.equal(h.discord.state.sent.length, 1);
+  const discordOf = (id: string | null) => members.find((member) => member.id === id)?.discordUserId ?? null;
+  const before = (await h.admin("GET", "/today", undefined, "operator")).body;
+  assert.equal(before.canPostList, true);
+  assert.ok(before.listPreview.lines.every((line: any) => line.people.every((person: any) => !person.mention)), "everyone was pinged by the post");
+
+  // A holder leaves; the replacement reply fails, so the replacement hasn't been pinged.
+  const leaving = live(h, today).find((row) => row.status === "assigned" && discordOf(row.memberId))!;
+  attendance.present[today] = attendance.present[today]!.filter((row) => row.memberId !== leaving.memberId);
+  const { DiscordError } = await import("./helpers/harness.ts");
+  h.discord.state.fail = (method) => method === "POST" ? new DiscordError(403) : undefined;
+  assert.equal((await h.admin("POST", "/today/reassign", { date: today })).status, 200);
+  await h.drain();
+  h.discord.state.fail = undefined;
+  assert.equal(h.test.rows<{ state: string }>("SELECT discord_state AS state FROM chores_runs WHERE pass='reassign'")[0]!.state, "failed");
+  // Everyone the failed reply would have pinged (F, absent from the start, may have been replaced too).
+  const expected = live(h, today).filter((row) => row.status === "replacement").map((row) => discordOf(row.memberId)).filter(Boolean).sort();
+
+  const page = (await h.admin("GET", "/today", undefined, "operator")).body;
+  const mentioned = page.listPreview.lines.flatMap((line: any) => line.people.filter((person: any) => person.mention));
+  assert.equal(mentioned.length, expected.length, "the dialog marks only the new holder");
+
+  h.settings({ enabled: false });
+  assert.equal((await h.admin("POST", "/today/post-list", { date: today }, "operator")).body.code, "chores_off");
+  h.settings({ enabled: true });
+  assert.equal((await h.admin("POST", "/today/post-list", { date: "2000-01-01" }, "operator")).body.code, "stale");
+  const asked = await h.admin("POST", "/today/post-list", { date: today }, "operator");
+  assert.equal(asked.status, 200, asked.text);
+  assert.deepEqual([asked.body.listPost.state, asked.body.canPostList], ["pending", false]);
+  assert.equal((await h.admin("POST", "/today/post-list", { date: today }, "operator")).body.code, "already_posting", "one at a time");
+  assert.equal(h.test.rows<{ detail: string }>("SELECT detail_json AS detail FROM chores_events WHERE kind='list.discord_pending'")[0]!.detail, JSON.stringify({ date: today }), "IDs and the date only");
+
+  await h.drain();
+  assert.equal(h.discord.state.sent.length, 2);
+  const list = h.discord.state.sent[1]!.body;
+  assert.match(list.content, /^\*\*Chores – .+ \(updated\)\*\*\n/);
+  assert.equal(list.message_reference.message_id, h.discord.state.sent[0]!.id, "a reply to the post");
+  assert.deepEqual([...list.allowed_mentions.users].sort(), expected);
+  assert.doesNotMatch(list.content, new RegExp(discordOf(leaving.memberId)!), "the member who left is not on the list");
+  const after = (await h.admin("GET", "/today", undefined, "operator")).body;
+  assert.equal(after.listPost.state, "sent");
+  assert.equal(after.canPostList, true);
+  assert.ok(after.listPreview.lines.every((line: any) => line.people.every((person: any) => !person.mention)), "nobody left to ping");
+
+  // Again: the same list, pinging no one.
+  assert.equal((await h.admin("POST", "/today/post-list", { date: today }, "operator")).status, 200);
+  await h.drain();
+  assert.deepEqual(h.discord.state.sent[2]!.body.allowed_mentions.users, []);
+
+  // An unclear send counts as pinged and is never resent on its own.
+  h.discord.state.fail = (method) => method === "POST" ? new DiscordError(undefined) : undefined;
+  assert.equal((await h.admin("POST", "/today/post-list", { date: today }, "operator")).status, 200);
+  await h.drain();
+  h.discord.state.fail = undefined;
+  await h.drain();
+  assert.equal(h.discord.state.sent.length, 3);
+  assert.equal((await h.admin("GET", "/today")).body.listPost.state, "uncertain");
+}));
+
+test("Post updated list waits for the post: refused before it is sent, and without a channel", () => day(async (h, _notion, today) => {
+  h.discord.state.ready = false;
+  await h.drain();
+  assert.equal((await h.admin("GET", "/today")).body.canPostList, false);
+  assert.equal((await h.admin("POST", "/today/post-list", { date: today })).body.code, "not_posted");
+  h.test.run("UPDATE chores_settings SET discord_channel_id=NULL");
+  assert.equal((await h.admin("POST", "/today/post-list", { date: today })).body.code, "no_channel");
+}));
