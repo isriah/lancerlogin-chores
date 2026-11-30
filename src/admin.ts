@@ -6,7 +6,7 @@ import { requireAdmin, type AdminRouteContext } from "./connection.ts";
 import { channelInfo, listChannels, validChannelId } from "./discord.ts";
 import { audit, installationId, json, object, refuse, type Database, type Statement } from "./http.ts";
 import { localDate, timeZone } from "./time.ts";
-import { todayRoute, upcomingMeeting } from "./today.ts";
+import { todayRoute, upcomingMeeting, weekMeetings } from "./today.ts";
 
 export type Period = "week" | "day";
 /** When the passes run: at fixed times of day, or at offsets from the day's first required meeting. */
@@ -27,6 +27,8 @@ export type SettingsView = Settings & {
   readonly reportingStartDate: string | null; readonly timeZone: string;
   /** The next required meeting that has not started, for the Schedule card's example. */
   readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
+  /** The rest of this week's meeting days, today included, for the Schedule card's preview. `null` when Attendance is unavailable. */
+  readonly weekMeetings: readonly { readonly date: string; readonly title: string; readonly startsAt: string }[] | null;
 };
 
 export const defaultSettingsSql = "INSERT OR IGNORE INTO chores_settings(installation_id,updated_ms) VALUES (?,?)";
@@ -60,9 +62,9 @@ export async function readSettings(db: Database, now: number): Promise<Settings>
 /** Settings with what the page shows beside them: Attendance's reporting start date and the time zone. */
 export async function settingsView(db: Database, now: number): Promise<SettingsView> {
   const [settings, zone, starts] = await Promise.all([readSettings(db, now), timeZone(db), seasonStart(db)]);
-  let next: SettingsView["nextMeeting"] = null;
-  try { next = await upcomingMeeting(db, now, localDate(now, zone)); } catch { next = null; }
-  return { ...settings, reportingStartDate: starts, timeZone: zone, nextMeeting: next };
+  const date = localDate(now, zone);
+  const [next, week] = await Promise.all([upcomingMeeting(db, now, date).catch(() => null), weekMeetings(db, date).catch(() => null)]);
+  return { ...settings, reportingStartDate: starts, timeZone: zone, nextMeeting: next, weekMeetings: week };
 }
 
 /** Attendance's reporting start date: where "this season" starts for fair picking and the Chores reports. */

@@ -3,12 +3,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addLabel, addPrompt, availableLabels, cardBody, channelGroups, chips, removeLabel, reportingStartText, savedChannelLabel, savedKey,
-  joinOffset, meetingExample, offsetProblem, scheduleProblem, scheduleTip, splitOffset, timeZoneName, type Label, type Settings,
+  joinOffset, meetingExample, offsetProblem, scheduleProblem, scheduleTip, splitOffset, timeZoneName, weekText, type Label, type Settings,
 } from "../src/dashboard/chores-settings-model.ts";
 
 const settings = (overrides: Partial<Settings> = {}): Settings => ({
   enabled: true, dryRun: true, revision: 7, assignTime: "15:00", reassignTime: "15:30", period: "week", discordChannelId: null,
-  scheduleMode: "fixed", assignOffsetMinutes: -30, reassignOffsetMinutes: 30, nextMeeting: null, kioskNotice: true, gateMode: "off",
+  scheduleMode: "fixed", assignOffsetMinutes: -30, reassignOffsetMinutes: 30, nextMeeting: null, weekMeetings: [], kioskNotice: true, gateMode: "off",
   excludedLabelIds: ["l-exempt"], teamLabelIds: ["l-cad"], reportingStartDate: "2026-09-07", timeZone: "America/Los_Angeles", ...overrides,
 });
 const labels: Label[] = [
@@ -101,4 +101,18 @@ test("the Schedule tooltip names the time zone and the next meeting's times", ()
   const late = { ...next, startsAt: "2026-12-01T07:45:00.000Z" };
   assert.match(meetingExample(late, -30, 60, "America/Los_Angeles")!, /assigned at 11:15 PM and absent members replaced at 11:55 PM/);
   assert.equal(meetingExample(null, -30, 30, "America/Los_Angeles"), undefined);
+});
+
+test("the Schedule card previews this week's meeting days in the installation's time zone", () => {
+  const zone = "America/Los_Angeles";
+  const week = [
+    { date: "2026-12-01", title: "Test build session", startsAt: "2026-12-02T00:00:00.000Z" },
+    { date: "2026-12-03", title: "Test outreach prep", startsAt: "2026-12-03T23:30:00.000Z" },
+    { date: "2026-12-05", title: "Test Saturday build", startsAt: "2026-12-05T17:00:00.000Z" },
+  ];
+  assert.equal(weekText(week, true, zone), "This week, chores run for Tue, Dec 1 (Test build session, 4:00 PM), Thu, Dec 3 (Test outreach prep, 3:30 PM) and Sat, Dec 5 (Test Saturday build, 9:00 AM).");
+  assert.equal(weekText(week.slice(0, 1), true, zone), "This week, chores run for Tue, Dec 1 (Test build session, 4:00 PM).");
+  assert.equal(weekText(week.slice(0, 1), false, zone), "This week, chores run for Tue, Dec 1 (Test build session, 4:00 PM). Chores is off, so none of them get chores until it's switched on.");
+  assert.equal(weekText([], true, zone), "No required meetings are left this week, so no chores run until next week.");
+  assert.equal(weekText(null, true, zone), "Attendance is unavailable, so this week's meetings can't be shown.");
 });

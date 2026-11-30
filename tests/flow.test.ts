@@ -332,6 +332,26 @@ test("review fixes: the no-meeting card counts from the next meeting; the exampl
   }
 }));
 
+test("the Schedule card's week preview lists the rest of this Monday-to-Sunday week, each day's first required meeting", () => day(async (h, _notion, today) => {
+  const addDays = (date: string, days: number) => new Date(Date.parse(`${date}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+  const weekday = (new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7;
+  const sunday = addDays(today, 6 - weekday), nextMonday = addDays(today, 7 - weekday);
+  const meeting = (id: string, date: string, hour: string, required = true) => ({ id, title: `Test ${id}`, startsAt: `${date}T${hour}:00.000Z`, endsAt: `${date}T23:00:00.000Z`, required, audienceMode: "all", audienceLabelIds: [] });
+  attendance.meetings = {
+    [addDays(today, -1)]: [meeting("yesterday", addDays(today, -1), "18:00")],
+    [today]: [meeting("late", today, "21:00"), meeting("early", today, "19:00"), meeting("optional", today, "17:00", false)],
+    ...(sunday === today ? {} : { [sunday]: [meeting("sunday", sunday, "18:00")] }),
+    [nextMonday]: [meeting("next-week", nextMonday, "18:00")],
+  };
+  const week = (await h.admin("GET", "/settings")).body.weekMeetings;
+  const expected = today === sunday ? ["early"] : ["early", "sunday"];
+  assert.deepEqual(week.map((row: { title: string }) => row.title), expected.map((id) => `Test ${id}`), "today's first required meeting and Sunday's; not yesterday, optional meetings or next week");
+  assert.equal(week[0].date, today);
+  attendance.available = false;
+  assert.equal((await h.admin("GET", "/settings")).body.weekMeetings, null);
+  attendance.available = true;
+}));
+
 test("kiosk: the check-in notice, Remind, Don't let them, Release, and every case that lets a member out", () => day(async (h, _notion, today) => {
   const { kioskCheckIn, kioskCheckOut, staleDoneMs } = await import("../src/kiosk.ts");
   await h.drain();
