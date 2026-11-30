@@ -62,6 +62,17 @@
 :where([data-module="chores"]) .ch-dialog .ch-choice input { margin-top: .3rem; }
 :where([data-module="chores"]) .ch-block { display: block; }
 
+/* Schedule: the fixed or meeting-relative choice and the offset rows. Labels with and without an info icon keep their controls on one line. */
+:where([data-module="chores"]) .ch-sched-mode { gap: var(--space-2); }
+:where([data-module="chores"]) .ch-sched-mode legend { margin-bottom: var(--space-2); }
+:where([data-module="chores"]) .ch-sched-fields { align-items: end; }
+:where([data-module="chores"]) .ch-field .field-label-with-info { min-block-size: var(--control-min-block-size); }
+:where([data-module="chores"]) .ch-offset { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+:where([data-module="chores"]) .ch-offset input[type="number"] { width: 5.5rem; }
+:where([data-module="chores"]) .ch-offset select { width: auto; }
+:where([data-module="chores"]) .ch-label-foot { margin: 0; }
+:where([data-module="chores"]) .ch-label-foot .info-tip { vertical-align: middle; margin-inline-start: var(--space-1); }
+
 @media (max-width: 40rem) {
   :where([data-module="chores"]) .ch-layout,:where([data-module="chores"]) .ch-summary,:where([data-module="chores"]) .ch-run > div,:where([data-module="chores"]) .ch-fields { grid-template-columns: minmax(0,1fr); }
   :where([data-module="chores"]) .ch-run > div { gap: 0; }

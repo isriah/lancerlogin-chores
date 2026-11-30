@@ -113,8 +113,9 @@ const manifest = {
   // Only settings and label rules travel in a backup. Core's Notion token and bindings travel in Core's part of an
   // entire-installation backup. After a restore an Admin verifies the databases and runs the Person-write check again, and
   // runs, crews, assignments and sync state start empty and are rebuilt from Notion.
+  // Version 2 (v1.1.0) adds the meeting-relative schedule to chores_settings; older backups restore on fixed times.
   backup: {
-    version: 1,
+    version: 2,
     tables: ["chores_settings", "chores_label_rules"],
     nonPortableTables: ["chores_notion", "chores_catalog", "chores_runs", "chores_crew", "chores_assignments", "chores_sync", "chores_events"],
   },

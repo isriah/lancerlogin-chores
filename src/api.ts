@@ -5,6 +5,7 @@ import { adminRoute } from "./admin.ts";
 import { connectionStepSql, setupRoute, writeCheckStepSql, type AdminRouteContext } from "./connection.ts";
 import { installationId } from "./http.ts";
 import { choresJob, type JobContext } from "./job.ts";
+import { normalizeBackup } from "./backup.ts";
 import { choresReportHandlers } from "./reports.ts";
 
 const step = (sql: string) => (installation: string) => ({ sql, bindings: [installation] });
@@ -41,11 +42,12 @@ const api = defineApiModule({
     ],
   },
   backup: {
-    version: 1,
+    version: 2,
     tables: {
-      chores_settings: ["installation_id", "enabled", "dry_run", "assign_time", "reassign_time", "period", "season_start", "discord_channel_id", "revision", "updated_ms"],
+      chores_settings: ["installation_id", "enabled", "dry_run", "assign_time", "reassign_time", "period", "season_start", "discord_channel_id", "revision", "updated_ms", "schedule_mode", "assign_offset_minutes", "reassign_offset_minutes"],
       chores_label_rules: ["installation_id", "label_id", "role", "updated_ms"],
     },
+    normalize: normalizeBackup,
   },
 });
 

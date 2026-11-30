@@ -276,3 +276,58 @@ test("review fix: a late replacement reply still names who was replaced", () => 
   assert.equal(added, 1);
   assert.equal(h.test.rows<{ shortfall: number }>("SELECT shortfall FROM chores_runs WHERE run_date=? AND pass='reassign'", today)[0]!.shortfall, added);
 }));
+
+test("meeting mode: passes run at offsets from the meeting's start; no meeting, nothing runs", () => day(async (h, _notion, today) => {
+  // A refused save changes nothing: the replacement must come after the assignment.
+  const before = (await h.admin("GET", "/settings")).body;
+  const refused = await h.admin("PUT", "/settings", { revision: before.revision, scheduleMode: "meeting", assignOffsetMinutes: 30, reassignOffsetMinutes: -30 });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.field, "reassignOffsetMinutes");
+  assert.equal((await h.admin("PUT", "/settings", { revision: before.revision, scheduleMode: "meeting", assignOffsetMinutes: 721 })).status, 400);
+  assert.equal((await h.admin("PUT", "/settings", { revision: before.revision, scheduleMode: "weekly" })).status, 400);
+  // The meeting starts at 11:59 AM local: 12 hours before is held at midnight, so the assignment is due whenever this runs;
+  // 12 hours after is held at 11:55 PM, so the replacement is not.
+  const hours = Number(/GMT([+-]\d+)/.exec(new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortOffset" }).format(Date.parse(`${today}T12:00:00Z`)))?.[1] ?? 0);
+  const startsAt = new Date(Date.parse(`${today}T11:59:00.000Z`) - hours * 3_600_000).toISOString();
+  attendance.meetings = { [today]: [{ ...attendance.meetings[today]![0]!, startsAt }] };
+  const saved = await h.admin("PUT", "/settings", { revision: before.revision, scheduleMode: "meeting", assignOffsetMinutes: -720, reassignOffsetMinutes: 720 });
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.body.scheduleMode, "meeting");
+  assert.equal(saved.body.assignOffsetMinutes, -720);
+  assert.equal(saved.body.assignTime, "00:00", "the fixed times are kept for a switch back");
+  await h.drain();
+  const runs = h.test.rows<{ pass: string }>("SELECT pass FROM chores_runs WHERE run_date=?", today);
+  assert.deepEqual(runs.map((run) => run.pass), ["assign"], "assigned, not yet replaced");
+  const view = (await h.admin("GET", "/today")).body;
+  assert.equal(view.assignTime, "00:00");
+  assert.equal(view.reassignTime, "23:55");
+  // Without a meeting nothing is due, and no skip is recorded, so a meeting added later still gets its passes.
+  h.test.run("DELETE FROM chores_runs"); h.test.run("DELETE FROM chores_assignments"); h.test.run("DELETE FROM chores_crew");
+  attendance.meetings = {};
+  await h.drain();
+  assert.equal(h.test.rows("SELECT 1 FROM chores_runs").length, 0);
+}));
+
+test("review fixes: the no-meeting card counts from the next meeting; the example counts from the day's first meeting", () => day(async (h, _notion, today) => {
+  const { passTimes } = await import("../src/schedule.ts");
+  const before = (await h.admin("GET", "/settings")).body;
+  assert.equal((await h.admin("PUT", "/settings", { revision: before.revision, scheduleMode: "meeting", assignOffsetMinutes: -30, reassignOffsetMinutes: 30 })).status, 200);
+  // No meeting today; tomorrow's starts at 18:00 UTC. The card names the time from tomorrow's meeting, not the fixed time.
+  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const startsAt = `${tomorrow}T18:00:00.000Z`;
+  attendance.meetings = { [tomorrow]: [{ id: "meeting-2", title: "Test build session", startsAt, endsAt: `${tomorrow}T21:00:00.000Z`, required: true, audienceMode: "all", audienceLabelIds: [] }] };
+  const view = (await h.admin("GET", "/today")).body;
+  assert.equal(view.nextMeeting.startsAt, startsAt);
+  const expected = passTimes({ scheduleMode: "meeting", assignTime: "00:00", reassignTime: "23:59", assignOffsetMinutes: -30, reassignOffsetMinutes: 30 }, [{ startsAt }], zone)!;
+  assert.equal(view.assignTime, expected.assign);
+  // Today's first meeting has started and a second is later today: the example uses tomorrow's, as the job counted from the first.
+  const now = Date.now();
+  const first = new Date(now - 60_000).toISOString(), second = new Date(now + 60_000).toISOString();
+  if (localDate(now - 60_000, zone) === today && localDate(now + 60_000, zone) === today) {
+    attendance.meetings[today] = [
+      { id: "m-first", title: "Test morning session", startsAt: first, endsAt: second, required: true, audienceMode: "all", audienceLabelIds: [] },
+      { id: "m-second", title: "Test evening session", startsAt: second, endsAt: second, required: true, audienceMode: "all", audienceLabelIds: [] },
+    ];
+    assert.equal((await h.admin("GET", "/settings")).body.nextMeeting.startsAt, startsAt);
+  }
+}));
