@@ -170,6 +170,18 @@ const insertTaker = (db: Database, id: string, values: { date: string; dryRun: b
       installationId, values.date, values.dryRun ? 1 : 0, values.memberId,
       installationId, values.date, values.dryRun ? 1 : 0, values.choreId, values.slot);
 
+/** Take a holder off its slot only when the planned taker already holds a live chore today (the race the guards above lose). */
+const retireIfTaken = (db: Database, row: HoldingRow, now: number, taker: Taker): Statement =>
+  db.prepare(`UPDATE chores_assignments SET status='reassigned',notion_state=CASE WHEN notion_page_id IS NOT NULL THEN 'pending' WHEN notion_state='uncertain' THEN 'uncertain' ELSE 'skipped' END,updated_ms=? WHERE installation_id=? AND id=? AND status=? AND NOT ${memberFree}`)
+    .bind(now, installationId, row.id, row.status, installationId, taker.date, taker.dryRun ? 1 : 0, taker.memberId);
+
+/** An unfilled row for a slot that has no live row left. */
+const insertUnfilledIfFree = (db: Database, values: { date: string; dryRun: boolean; choreId: string; choreName: string; slot: number; now: number }) =>
+  db.prepare(`INSERT INTO chores_assignments(installation_id,id,run_date,dry_run,chore_page_id,chore_name,slot,member_id,member_name,status,notion_state,created_ms,updated_ms)
+    SELECT ?,?,?,?,?,?,?,NULL,NULL,'unfilled','skipped',?,? WHERE NOT EXISTS (SELECT 1 FROM chores_assignments s WHERE s.installation_id=? AND s.run_date=? AND s.dry_run=? AND s.chore_page_id=? AND s.slot=? AND s.status IN ('assigned','replacement','unfilled'))`)
+    .bind(installationId, crypto.randomUUID(), values.date, values.dryRun ? 1 : 0, values.choreId, values.choreName, values.slot, values.now, values.now,
+      installationId, values.date, values.dryRun ? 1 : 0, values.choreId, values.slot);
+
 /** The replacement pass for `day`: holders not checked in now are replaced from members who are. */
 export async function replacementPass(db: Database, day: Day, trigger: "schedule" | "manual", actor: string | null, now: number): Promise<PassResult> {
   const dryRun = day.settings.dryRun;
@@ -186,12 +198,21 @@ export async function replacementPass(db: Database, day: Day, trigger: "schedule
     const row = byId.get(item.assignmentId)!;
     if (item.outcome === "kept" || row.status === "unfilled" || row.memberId === null) continue;
     changed++;
-    // A replacement someone hand-assigned elsewhere meanwhile leaves this holder in place rather than give them two chores.
     if (item.replacement) {
       const taker = { memberId: item.replacement.memberId, date: day.date, dryRun };
-      statements.push(retire(db, row, now, taker), insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, now }));
+      statements.push(
+        retire(db, row, now, taker),
+        insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, now }),
+        // If someone hand-assigned the replacement a chore meanwhile, the two statements above did nothing: the absent holder
+        // still comes off and the slot is left unfilled, as when nobody is free. Neither runs once the holder was retired above.
+        retireIfTaken(db, row, now, taker),
+        insertUnfilledIfFree(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, now }),
+      );
     } else { shortfall++; statements.push(retire(db, row, now), insertAssignment(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: null, memberName: null, status: "unfilled", now })); }
   }
+  // The planned shortfall misses a slot left unfilled by the fallback above: count what this pass actually left unfilled.
+  if (changed) statements.push(db.prepare("UPDATE chores_runs SET shortfall=(SELECT COUNT(*) FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND status='unfilled' AND created_ms=?) WHERE installation_id=? AND run_date=? AND pass='reassign' AND dry_run=?")
+    .bind(installationId, day.date, dryRun ? 1 : 0, now, installationId, day.date, dryRun ? 1 : 0));
   statements.unshift(insertRun(db, { date: day.date, pass: "reassign", dryRun, status: dryRun ? "done" : "planned", trigger, actor, seed, presence: [...day.present].sort(), shortfall, discord: changed && posts(day.settings) ? "pending" : "none", now }));
   statements.push(event(db, "pass.reassign", now, { actor: actor ?? undefined, detail: { date: day.date, dryRun, trigger, changed, shortfall } }));
   try { await db.batch(statements); }

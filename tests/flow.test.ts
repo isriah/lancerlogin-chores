@@ -243,4 +243,36 @@ test("review fix: a late replacement reply still names who was replaced", () => 
   const name = members.find((member) => member.id === leaving.memberId)!;
   if (/replaces/.test(reply)) assert.match(reply, new RegExp(`replaces ${name.firstName} ${name.lastName}`));
   else assert.match(reply, /^Unfilled: /);
+}));test("race: a replacement whose member was hand-assigned a chore meanwhile leaves the slot unfilled, not with the absent holder", () => day(async (h, _notion, today) => {
+  await h.drain();
+  const rows = live(h, today).filter((row) => row.status === "assigned");
+  const holderIds = new Set(rows.map((row) => row.memberId));
+  // One holder leaves; exactly one checked-in member is free, so the pass must pick them.
+  const leaving = rows.find((row) => attendance.present[today]!.some((p) => p.memberId === row.memberId))!;
+  const free = attendance.present[today]!.map((p) => p.memberId).filter((id) => !holderIds.has(id));
+  const taker = free[0]!;
+  // Every other holder is checked in, so this is the only absent holder and the free member must be given its slot.
+  attendance.present[today] = [...holderIds, taker].filter((id): id is string => Boolean(id) && id !== leaving.memberId)
+    .map((memberId) => ({ memberId, meetingId: "meeting-1", firstCheckInAt: `${today}T19:05:00.000Z`, checkedOut: false }));
+  const other = rows.find((row) => row.id !== leaving.id)!;
+  const unfilledBefore = live(h, today).filter((row) => row.status === "unfilled").length;
+  // As the pass's batch starts, an Admin hands the taker another holder's chore.
+  h.state.fail = (sql) => {
+    if (/^INSERT INTO chores_runs/.test(sql.trim())) {
+      h.state.fail = undefined;
+      h.test.run("UPDATE chores_assignments SET status='reassigned' WHERE id=?", other.id);
+      h.test.run("INSERT INTO chores_assignments(installation_id,id,run_date,dry_run,chore_page_id,chore_name,slot,member_id,member_name,status,notion_state,created_ms,updated_ms) SELECT installation_id,'hand-1',run_date,dry_run,chore_page_id,chore_name,slot,?,'Test Student X','replacement','pending',updated_ms,updated_ms FROM chores_assignments WHERE id=?", taker, other.id);
+    }
+    return false;
+  };
+  assert.equal((await h.admin("POST", "/today/reassign", { date: today })).status, 200);
+  const after = live(h, today);
+  assert.equal(after.find((row) => row.id === leaving.id)!.status, "reassigned", "the absent holder is taken off the slot");
+  const slot = after.filter((row) => row.choreName === leaving.choreName && row.slot === leaving.slot && ["assigned", "replacement", "unfilled"].includes(row.status));
+  assert.deepEqual(slot.map((row) => row.status), ["unfilled"]);
+  assert.equal(after.filter((row) => row.memberId === taker && ["assigned", "replacement"].includes(row.status)).length, 1, "the taker keeps one chore");
+  // The pass records what it actually left unfilled: this slot.
+  const added = after.filter((row) => row.status === "unfilled").length - unfilledBefore;
+  assert.equal(added, 1);
+  assert.equal(h.test.rows<{ shortfall: number }>("SELECT shortfall FROM chores_runs WHERE run_date=? AND pass='reassign'", today)[0]!.shortfall, added);
 }));
