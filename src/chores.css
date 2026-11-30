@@ -77,3 +77,6 @@
   :where([data-module="chores"]) .ch-layout,:where([data-module="chores"]) .ch-summary,:where([data-module="chores"]) .ch-run > div,:where([data-module="chores"]) .ch-fields { grid-template-columns: minmax(0,1fr); }
   :where([data-module="chores"]) .ch-run > div { gap: 0; }
 }
+
+/* Today's chores: Reassign and Release side by side. */
+:where([data-module="chores"]) .ch-row-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }

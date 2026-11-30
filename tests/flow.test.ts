@@ -331,3 +331,70 @@ test("review fixes: the no-meeting card counts from the next meeting; the exampl
     assert.equal((await h.admin("GET", "/settings")).body.nextMeeting.startsAt, startsAt);
   }
 }));
+
+test("kiosk: the check-in notice, Remind, Don't let them, Release, and every case that lets a member out", () => day(async (h, _notion, today) => {
+  const { kioskCheckIn, kioskCheckOut, staleDoneMs } = await import("../src/kiosk.ts");
+  await h.drain();
+  const holder = live(h, today).find((row) => row.status === "assigned" && row.memberId)!;
+  const context = (memberId: string) => ({ db: h.db as any, installationId: "primary", memberId, meeting: { id: "meeting-1", title: "Test build session", startsAt: `${today}T19:00:00.000Z`, endsAt: `${today}T22:00:00.000Z`, required: true }, occurredAt: new Date().toISOString(), localDate: today, timeZone: zone });
+  const now = Date.now();
+  h.test.run("INSERT INTO chores_sync(installation_id,stream,phase,next_due_ms,finished_ms) VALUES ('primary','done','idle',0,?) ON CONFLICT(installation_id,stream) DO UPDATE SET finished_ms=excluded.finished_ms", now);
+
+  // Check-in: the notice names the chore; nothing for a member with no chore; nothing with the notice off.
+  const notice = await kioskCheckIn(context(holder.memberId!));
+  assert.equal(notice?.title, `Your chore today: ${holder.choreName}`);
+  const free = members.map((member) => member.id).find((id) => !live(h, today).some((row) => row.memberId === id && ["assigned", "replacement"].includes(row.status)));
+  if (free) assert.equal(await kioskCheckIn(context(free)), undefined);
+  h.test.run("UPDATE chores_settings SET kiosk_notice=0");
+  assert.equal(await kioskCheckIn(context(holder.memberId!)), undefined);
+  h.test.run("UPDATE chores_settings SET kiosk_notice=1");
+
+  // The gate starts off: everyone checks out.
+  assert.deepEqual(await kioskCheckOut(context(holder.memberId!), now), { outcome: "allow" });
+  // Remind them.
+  h.test.run("UPDATE chores_settings SET gate_mode='warn'");
+  const warned = await kioskCheckOut(context(holder.memberId!), now);
+  assert.equal(warned.outcome, "warn");
+  // Don't let them: refused, logged once however often they scan, and shown on Today's chores with Release.
+  h.test.run("UPDATE chores_settings SET gate_mode='block'");
+  const blocked = await kioskCheckOut(context(holder.memberId!), now);
+  assert.equal(blocked.outcome, "block");
+  assert.match(blocked.outcome === "block" ? blocked.notice.lines[0]! : "", new RegExp(`^${holder.choreName}: tick it Done`));
+  await kioskCheckOut(context(holder.memberId!), now + 1000);
+  assert.equal(h.test.rows("SELECT 1 FROM chores_gate_events WHERE kind='blocked'").length, 1);
+  assert.equal(h.test.rows<{ due: number }>("SELECT next_due_ms AS due FROM chores_sync WHERE stream='done'")[0]!.due, 0, "Done is due to be copied again now");
+  let view = (await h.admin("GET", "/today")).body;
+  const row = view.assignments.find((item: any) => item.id === holder.id);
+  assert.equal(view.gateMode, "block");
+  assert.equal(row.gate.blockedMs, now);
+  assert.equal(row.canRelease, true);
+  // Release: the next check-out goes through, and Release is gone.
+  assert.equal((await h.admin("POST", "/today/release", { date: today, memberId: "m-unknown" })).status, 409);
+  const released = await h.admin("POST", "/today/release", { date: today, memberId: holder.memberId });
+  assert.equal(released.status, 200, released.text);
+  assert.deepEqual(await kioskCheckOut(context(holder.memberId!), now), { outcome: "allow" });
+  view = released.body;
+  assert.equal(view.assignments.find((item: any) => item.id === holder.id).canRelease, false);
+  assert.ok(view.assignments.find((item: any) => item.id === holder.id).gate.releasedMs);
+
+  // Lets members out: no Chore log row to tick yet, Done, a stale Done copy, Chores in dry-run.
+  const other = live(h, today).find((item) => item.status === "assigned" && item.memberId && item.memberId !== holder.memberId)!;
+  const page = h.test.rows<{ page: string | null }>("SELECT notion_page_id AS page FROM chores_assignments WHERE id=?", other.id)[0]!.page;
+  h.test.run("UPDATE chores_assignments SET notion_page_id=NULL,notion_state='failed' WHERE id=?", other.id);
+  assert.deepEqual(await kioskCheckOut(context(other.memberId!), now), { outcome: "allow" }, "no Chore log row to tick");
+  h.test.run("UPDATE chores_assignments SET notion_page_id=?,notion_state='created' WHERE id=?", page ?? "d1000000-0000-4000-8000-00000000abcd", other.id);
+  // A long chore name is shortened so the instruction still fits.
+  h.test.run("UPDATE chores_assignments SET chore_name='Sweep and mop the machine shop floor' WHERE id=?", other.id);
+  const long = await kioskCheckOut(context(other.memberId!), now);
+  assert.equal(long.outcome, "block");
+  assert.ok(long.outcome === "block" && long.notice.lines[0]!.endsWith("ask a coach to release you.") && long.notice.lines[0]!.length <= 80, long.outcome === "block" ? long.notice.lines[0] : "");
+  h.test.run("UPDATE chores_sync SET finished_ms=? WHERE stream='done'", now - staleDoneMs - 1);
+  assert.deepEqual(await kioskCheckOut(context(other.memberId!), now), { outcome: "allow" }, "stale Done copy");
+  h.test.run("UPDATE chores_sync SET finished_ms=? WHERE stream='done'", now);
+  assert.equal((await kioskCheckOut(context(other.memberId!), now)).outcome, "block");
+  h.test.run("UPDATE chores_assignments SET done=1 WHERE id=?", other.id);
+  assert.deepEqual(await kioskCheckOut(context(other.memberId!), now), { outcome: "allow" }, "Done");
+  h.test.run("UPDATE chores_settings SET dry_run=1");
+  assert.equal(await kioskCheckIn(context(holder.memberId!)), undefined, "dry-run shows nothing at the kiosk");
+  assert.equal((await h.admin("POST", "/today/release", { date: today, memberId: holder.memberId })).status, 409, "nothing to release while not blocking");
+}));

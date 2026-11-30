@@ -15,6 +15,8 @@ export type Settings = {
   readonly period: "week" | "day";
   /** "meeting": the passes run at offsets (signed minutes; -30 is 30 minutes before) from the first required meeting's start. */
   readonly scheduleMode: "fixed" | "meeting"; readonly assignOffsetMinutes: number; readonly reassignOffsetMinutes: number;
+  /** The kiosk: show members their chore at check-in, and what happens at check-out before the chore is Done. */
+  readonly kioskNotice: boolean; readonly gateMode: "off" | "warn" | "block";
   readonly discordChannelId: string | null;
   readonly excludedLabelIds: readonly string[]; readonly teamLabelIds: readonly string[];
   readonly reportingStartDate: string | null;
@@ -32,6 +34,7 @@ export const cardFields = {
   schedule: ["scheduleMode", "assignTime", "reassignTime", "assignOffsetMinutes", "reassignOffsetMinutes", "period"],
   who: ["excludedLabelIds", "teamLabelIds"],
   discord: ["discordChannelId"],
+  kiosk: ["kioskNotice", "gateMode"],
 } as const satisfies Record<string, readonly SettingsField[]>;
 export type CardId = keyof typeof cardFields;
 
@@ -94,6 +97,11 @@ export function meetingExample(next: Settings["nextMeeting"], assignOffset: numb
   const at = (offset: number) => { const value = Math.min(23 * 60 + 55, Math.max(0, base + offset)); return clockText(`${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`); };
   return `Next meeting: ${next.title}, ${next.label} at ${clockText(clock)}. Chores are assigned at ${at(assignOffset)} and absent members replaced at ${at(reassignOffset)}.`;
 }
+
+export const kioskTip = "Done is copied from Notion every 5 minutes, and again within about a minute after the kiosk reminds or stops someone. When the copy is older than 15 minutes, or a kiosk is offline or replaying queued scans, or runs an older version, members check out as usual. Nothing shows at the kiosk while Chores is off or in dry-run.";
+export const noticeTip = "When a member who has a chore today checks in, the kiosk's welcome screen also shows the chore and its area.";
+export const warnTip = "The member checks out as usual, and the kiosk reminds them that their chore isn't marked Done.";
+export const blockTip = "The kiosk doesn't check the member out until their chore is marked Done. A coach can release them on Today's chores. A member who leaves anyway can contest the missed check-out.";
 
 export const replaceTip = "Anyone assigned who is not checked in by then is replaced, for today only.";
 export const neverTip = "Members with any of these labels are never picked for a chore, for example mentors, coaches and parent volunteers.";

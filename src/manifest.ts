@@ -1,7 +1,7 @@
 // Module definition. It imports nothing, so the plugin's own unit tests can read it without a Core checkout.
 const tables = [
   "chores_settings", "chores_label_rules", "chores_notion", "chores_catalog", "chores_runs", "chores_crew",
-  "chores_assignments", "chores_sync", "chores_events",
+  "chores_assignments", "chores_sync", "chores_events", "chores_gate_events",
 ] as const;
 
 const manifest = {
@@ -114,19 +114,22 @@ const manifest = {
   // entire-installation backup. After a restore an Admin verifies the databases and runs the Person-write check again, and
   // runs, crews, assignments and sync state start empty and are rebuilt from Notion.
   // Version 2 (v1.1.0) adds the meeting-relative schedule to chores_settings; older backups restore on fixed times.
+  // Version 3 (v1.2.0) adds the kiosk notice and gate; older backups restore with the notice on and the gate off.
   backup: {
-    version: 2,
+    version: 3,
     tables: ["chores_settings", "chores_label_rules"],
-    nonPortableTables: ["chores_notion", "chores_catalog", "chores_runs", "chores_crew", "chores_assignments", "chores_sync", "chores_events"],
+    nonPortableTables: ["chores_notion", "chores_catalog", "chores_runs", "chores_crew", "chores_assignments", "chores_sync", "chores_events", "chores_gate_events"],
   },
   lifecycle: {
     cleanupTargets: [
       "chores_events", "chores_sync", "chores_assignments", "chores_crew", "chores_runs", "chores_catalog",
       "chores_notion", "chores_label_rules", "chores_settings",
       "platform_module_setup_progress:chores", "platform_module_assignments:chores",
+      // Appended in v1.2.0: Core keeps deletion progress by position.
+      "chores_gate_events",
     ],
   },
-  deletedData: ["Chores settings and label rules, the checked layouts of its Notion databases and the Person-write check result, the chores catalogue copy, runs, crews and assignments, sync state and the Chores event log. Nothing in Notion is deleted."],
+  deletedData: ["Chores settings and label rules, the checked layouts of its Notion databases and the Person-write check result, the chores catalogue copy, runs, crews and assignments, sync state, the Chores event log and the kiosk gate log. Nothing in Notion is deleted."],
 } as const;
 
 export default manifest;

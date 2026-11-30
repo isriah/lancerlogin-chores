@@ -7,7 +7,7 @@ import {
   assignmentLine, catalogueSummary, checkedInText, choreLogLine, choresSettingsPath, clockText, crewText, discordLine, groupAssignments,
   nextMeetingText, notCheckedIn, notionIntegrationsLabel, optionLabel, personCell, previewBlocks, previewStatus,
   replacementLine, rowAction, runPill, safeUrl, statusPills, summaryTiles, timeRange, todayStage, unmatchedText,
-  type Assignment, type PassName, type ReassignOptions, type Segment, type Today,
+  gatePill, type Assignment, type PassName, type ReassignOptions, type Segment, type Today,
 } from "./chores-today-model.ts";
 import { Dialog, LoadState, Notice, Pill, type NoticeValue } from "./chores-ui";
 
@@ -15,7 +15,7 @@ const todayRoute = `${adminRoute}/today`;
 const integrationsPath = "/settings/integrations";
 
 type Navigate = DashboardNavigate;
-type OpenDialog = { readonly kind: "reassign"; readonly row: Assignment } | { readonly kind: "preview" } | { readonly kind: "replace" };
+type OpenDialog = { readonly kind: "reassign"; readonly row: Assignment } | { readonly kind: "release"; readonly row: Assignment } | { readonly kind: "preview" } | { readonly kind: "replace" };
 
 function ChoreName({ name, url }: { name: string; url: string | null }) {
   const safe = safeUrl(url);
@@ -87,10 +87,11 @@ export function ChoresToday({ role, navigate }: { role: DashboardRole; navigate:
         {stage === "before" && <CatalogueCard today={today} />}
         {stage !== "before" && <>
           <UnmatchedNotice today={today} admin={admin} navigate={navigate} />
-          <AssignmentsCard today={today} onReassign={(row) => setDialog({ kind: "reassign", row })} />
+          <AssignmentsCard today={today} onReassign={(row) => setDialog({ kind: "reassign", row })} onRelease={(row) => setDialog({ kind: "release", row })} />
         </>}
       </>}
     {dialog?.kind === "reassign" && <ReassignDialog row={dialog.row} onClose={() => setDialog(undefined)} onDone={(next, text) => { accept(next); setDialog(undefined); setResult({ notice: { tone: "success", content: text }, key: Date.now() }); }} />}
+    {dialog?.kind === "release" && <ReleaseDialog today={today} row={dialog.row} onClose={() => setDialog(undefined)} onDone={(next, text) => { accept(next); setDialog(undefined); setResult({ notice: { tone: "success", content: text }, key: Date.now() }); }} onStale={() => void load()} />}
     {dialog?.kind === "replace" && <ReplaceDialog today={today} onClose={() => setDialog(undefined)} onDone={(next) => { accept(next); setDialog(undefined); setResult({ notice: { tone: "success", content: "The replacement ran." }, key: Date.now() }); }} onStale={() => void load()} />}
     {dialog?.kind === "preview" && today.preview && <PreviewDialog today={today} onClose={() => setDialog(undefined)} />}
   </section>;
@@ -150,7 +151,7 @@ function UnmatchedNotice({ today, admin, navigate }: { today: Today; admin: bool
   return <p className="ui-status settings-notice ch-notice" data-tone="warning" role="status">{text} {admin ? <AppLink href={integrationsPath} navigate={navigate}>Match them in {notionIntegrationsLabel}</AppLink> : <>An Admin can match them in {notionIntegrationsLabel}</>}.</p>;
 }
 
-function AssignmentsCard({ today, onReassign }: { today: Today; onReassign: (row: Assignment) => void }) {
+function AssignmentsCard({ today, onReassign, onRelease }: { today: Today; onReassign: (row: Assignment) => void; onRelease: (row: Assignment) => void }) {
   const ids = useId();
   const sub = crewText(today);
   const groups = groupAssignments(today.assignments);
@@ -163,17 +164,22 @@ function AssignmentsCard({ today, onReassign }: { today: Today; onReassign: (row
           const person = personCell(row, today);
           const pill = statusPills[row.status];
           const action = rowAction(row);
+          const gate = gatePill(row, today.timeZone);
           return <tr key={row.id} className={index === 0 ? "ch-group-start" : undefined}>
             {index === 0 && <th scope="rowgroup" className="ch-chore" rowSpan={group.rows.length}><ChoreName name={group.choreName} url={group.choreUrl} /></th>}
             <td className={person.muted ? "ch-muted" : undefined}>
               {person.struck ? <s>{person.name}</s> : person.name}
               {row.noNotionAccount && <span className="ch-mini-pill ui-status" data-tone="warning">No Notion account</span>}
+              {gate && <span className="ch-mini-pill ui-status" data-tone={gate.tone}>{gate.label}</span>}
               {person.sub && <span className="ch-sub">{person.sub}</span>}
             </td>
             <td>{checkedInText(row)}</td>
             <td><Pill label={pill.label} tone={pill.tone} /></td>
             <td>{row.done ? "Yes" : "–"}</td>
-            <td>{action && <button className="ui-button" type="button" aria-haspopup="dialog" aria-label={action.ariaLabel} onClick={() => onReassign(row)}>{action.label}</button>}</td>
+            <td><span className="ch-row-actions">
+              {action && <button className="ui-button" type="button" aria-haspopup="dialog" aria-label={action.ariaLabel} onClick={() => onReassign(row)}>{action.label}</button>}
+              {row.canRelease && <button className="ui-button" type="button" aria-haspopup="dialog" aria-label={`Release ${row.memberName ?? "this member"} from ${row.choreName}`} onClick={() => onRelease(row)}>Release</button>}
+            </span></td>
           </tr>;
         })}</Fragment>)}</tbody>
       </table></div>
@@ -254,6 +260,27 @@ function ReassignDialog({ row, onClose, onDone }: { row: Assignment; onClose: ()
         <button className="ui-button ui-button--primary" type="submit" disabled={busy || !options || !suggested || none || (mode === "choose" && !chosen)}>{busy ? fill ? "Filling..." : "Reassigning..." : fill ? "Fill" : "Reassign"}</button>
       </div>
     </form>
+  </Dialog>;
+}
+
+function ReleaseDialog({ today, row, onClose, onDone, onStale }: { today: Today; row: Assignment; onClose: () => void; onDone: (today: Today, text: string) => void; onStale: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const name = row.memberName ?? "This member";
+  async function release() {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { onDone(await request<Today>(`${todayRoute}/release`, "POST", { date: today.date, memberId: row.memberId }), `${name} can check out.`); }
+    catch (caught) { setError(errorText(caught, "The release could not be saved.")); if (caught instanceof RequestError && caught.status === 409) onStale(); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title={`Release ${name}?`} busy={busy} onClose={onClose}>
+    <p>{name} can check out at the kiosk today even though {row.choreName} isn't marked Done. The chore stays on today's list.</p>
+    {error && <Notice notice={{ tone: "error", content: error }} focusKey={error} />}
+    <div className="dialog-actions module-actions">
+      <button className="ui-button" type="button" disabled={busy} onClick={onClose}>Cancel</button>
+      <button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void release()}>{busy ? "Releasing..." : "Release"}</button>
+    </div>
   </Dialog>;
 }
 

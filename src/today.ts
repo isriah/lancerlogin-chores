@@ -67,14 +67,24 @@ const passView = (run: RunRow | undefined, rows: readonly AssignmentRow[]) => {
 export async function todayView(context: AdminRouteContext, db: Database, now: number, given?: Day) {
   const day = given ?? await loadDay(db, now);
   const dryRun = day.settings.dryRun;
-  const [runs, rows, people, connection] = await Promise.all([
+  const [runs, rows, people, connection, gates] = await Promise.all([
     db.prepare("SELECT pass,status,trigger,created_ms AS createdMs,skip_reason AS skipReason,shortfall,discord_state AS discordState,discord_message_id AS discordMessageId,updated_ms AS updatedMs FROM chores_runs WHERE installation_id=? AND run_date=? AND dry_run=?").bind(installationId, day.date, dryRun ? 1 : 0).all<RunRow>(),
     db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,done,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot,created_ms")
       .bind(installationId, day.date, dryRun ? 1 : 0).all<AssignmentRow>(),
     listNotionPeopleAccounts(db as unknown as D1Database, installationId).catch(() => undefined),
     readConnection(db),
+    db.prepare("SELECT member_id AS memberId,kind,created_ms AS createdMs FROM chores_gate_events WHERE installation_id=? AND run_date=?").bind(installationId, day.date).all<{ memberId: string; kind: string; createdMs: number }>(),
   ]);
   const runRows = runs.results ?? []; const assignments = rows.results ?? [];
+  // The kiosk gate today, per member: when they were first refused, and when a coach released them.
+  const gate = new Map<string, { blockedMs: number | null; releasedMs: number | null }>();
+  for (const event of gates.results ?? []) {
+    const entry = gate.get(event.memberId) ?? { blockedMs: null, releasedMs: null };
+    if (event.kind === "blocked") entry.blockedMs = event.createdMs;
+    if (event.kind === "released") entry.releasedMs = event.createdMs;
+    gate.set(event.memberId, entry);
+  }
+  const blocking = day.settings.gateMode === "block" && !dryRun;
   const assign = runRows.find((run) => run.pass === "assign");
   const reassign = runRows.find((run) => run.pass === "reassign");
   const matched = new Set((people ?? []).filter((person) => person.matched && person.memberId).map((person) => person.memberId!));
@@ -95,6 +105,9 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     done: row.done === 1, noNotionAccount: Boolean(row.memberId) && row.status !== "reassigned" && !matched.has(row.memberId!),
     replaces: row.status === "replacement" ? replaced.get(`${row.choreId}:${row.slot}`) ?? null : null,
     canReassign: row.status !== "reassigned" && Boolean(meeting),
+    gate: row.memberId && (row.status === "assigned" || row.status === "replacement") ? gate.get(row.memberId) ?? null : null,
+    // Release lets the member's next check-out through without Done; only the Don't-let-them gate refuses anyone.
+    canRelease: blocking && Boolean(row.memberId) && (row.status === "assigned" || row.status === "replacement") && row.done !== 1 && !gate.get(row.memberId ?? "")?.releasedMs,
   }));
 
   // The channel's current name, read from Discord at most once a minute per Worker instance, since the page refreshes
@@ -143,6 +156,7 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     date: day.date, weekday: weekdayLabel(day.date), enabled: day.settings.enabled, dryRun,
     meeting, nextMeeting: next,
     // Today's effective times: in meeting mode, from the first required meeting's start as it is now.
+    gateMode: dryRun ? "off" : day.settings.gateMode,
     assignTime: times?.assign ?? day.settings.assignTime, reassignTime: times?.reassign ?? day.settings.reassignTime, timeZone: day.zone,
     assign: passView(assign, assignments), reassign: passView(reassign, assignments),
     counts: { slots: live.length || day.chores.reduce((sum, chore) => sum + Math.max(1, chore.peopleNeeded), 0), filled, unfilled: live.length - filled, expected: day.expected.size, checkedIn: [...day.expected].filter((id) => day.present.has(id)).length, done: live.filter((row) => row.done === 1).length, doneOf },
@@ -195,6 +209,18 @@ export async function todayRoute(context: AdminRouteContext, path: string): Prom
     const result = await reassignSlot(db, day, { assignmentId: input.assignmentId, expectedMemberId: input.expectedMemberId as string | null, memberId: input.memberId }, userId, now);
     if (!result.ok) return refuse(result.code === "not_found" ? 404 : 409, result.code, result.reason);
     return json(await todayView(context, db, now, await loadDay(db, now, day.date)));
+  }
+  if (path === "/today/release") {
+    const day = await loadDay(db, now);
+    if (input.date !== day.date) return refuse(409, "stale", "The day changed since the page loaded. Reload to see today's chores.");
+    if (typeof input.memberId !== "string" || !input.memberId || input.memberId.length > 64) return refuse(400, "validation", "Choose who to release.");
+    if (day.settings.gateMode !== "block" || day.settings.dryRun) return refuse(409, "not_blocking", "The kiosk isn't stopping anyone from checking out, so there's nothing to release.");
+    const holding = await db.prepare("SELECT id FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND member_id=? AND status IN ('assigned','replacement') AND done=0 ORDER BY created_ms LIMIT 1")
+      .bind(installationId, day.date, input.memberId).first<{ id: string }>();
+    if (!holding) return refuse(409, "stale", "This member has no chore left to release today. Reload the page.");
+    await db.prepare("INSERT OR IGNORE INTO chores_gate_events(installation_id,id,run_date,member_id,assignment_id,kind,actor_user_id,created_ms) VALUES (?,?,?,?,?,'released',?,?)")
+      .bind(installationId, crypto.randomUUID(), day.date, input.memberId, holding.id, userId, now).run();
+    return json(await todayView(context, db, now, day));
   }
   if (path === "/today/retry-discord") {
     const day = await loadDay(db, now);

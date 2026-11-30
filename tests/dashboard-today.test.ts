@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  assignmentLine, catalogueSummary, channelText, choreLogLine, clockText, crewText, discordLine, groupAssignments, nextMeetingText,
+  assignmentLine, catalogueSummary, gatePill, channelText, choreLogLine, clockText, crewText, discordLine, groupAssignments, nextMeetingText,
   notCheckedIn, optionLabel, personCell, previewBlocks, previewStatus, replacementLine, rowAction, runPill, safeUrl, summaryTiles,
   timeRange, todayStage, unmatchedText, type Assignment, type Pass, type Preview, type Today,
 } from "../src/dashboard/chores-today-model.ts";
@@ -19,12 +19,12 @@ const pass = (overrides: Partial<Pass> = {}): Pass => ({
 const row = (overrides: Partial<Assignment> = {}): Assignment => ({
   id: "a1", choreId: "c1", choreName: "Classroom", choreUrl: "https://www.notion.so/classroom", slot: 1,
   memberId: "m1", memberName: "Test Student A", status: "assigned", checkedIn: true, done: false, noNotionAccount: false,
-  replaces: null, canReassign: true, ...overrides,
+  replaces: null, canReassign: true, gate: null, canRelease: false, ...overrides,
 });
 const today = (overrides: Partial<Today> = {}): Today => ({
   date: "2026-11-30", weekday: "Monday, November 30", enabled: true, dryRun: false,
   meeting: { id: "meet1", title: "Build session", startsAt: "2026-11-30T22:00:00.000Z", endsAt: "2026-12-01T01:00:00.000Z" },
-  nextMeeting: null, assignTime: "15:00", reassignTime: "15:30", timeZone: zone, assign: null, reassign: null,
+  nextMeeting: null, assignTime: "15:00", reassignTime: "15:30", timeZone: zone, gateMode: "off", assign: null, reassign: null,
   counts: { slots: 15, filled: 0, unfilled: 0, expected: 18, checkedIn: 9, done: 0, doneOf: 0 },
   chores: [{ id: "c1", name: "Classroom", area: "Classroom", peopleNeeded: 2, url: null }, { id: "c2", name: "Tool wall", area: null, peopleNeeded: 1, url: null }],
   assignments: [], unmatched: [], crewLabel: "Week crew, Nov 30 to Dec 6", channel: { id: "ch1", name: "chores" }, preview: null,
@@ -182,4 +182,13 @@ test("hostile text stays text: only web links open, and names are never markup",
   const blocks = previewBlocks({ title: "<b>x</b>", lines: [{ choreName: "<img src=x onerror=alert(1)>", url: "javascript:alert(1)", people: [{ name: "<script>", mention: true }], unfilled: 0 }], sentAtMs: null, reply: null }, zone, true);
   assert.deepEqual(blocks[0]!.lines[0]![1], { kind: "text", text: "<img src=x onerror=alert(1)>" }, "a chore with an unsafe link is shown as text");
   assert.deepEqual(blocks[0]!.lines[0]![3], { kind: "mention", text: "@<script>" });
+});
+
+test("the kiosk gate's pill: released wins over blocked, in the installation's time zone", () => {
+  assert.equal(gatePill({ gate: null }, zone), undefined);
+  assert.equal(gatePill({ gate: { blockedMs: null, releasedMs: null } }, zone), undefined);
+  const blocked = Date.UTC(2026, 10, 30, 23, 52);
+  assert.deepEqual(gatePill({ gate: { blockedMs: blocked, releasedMs: null } }, zone), { label: "Blocked at check-out " + new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: zone }).format(blocked), tone: "warning" });
+  assert.equal(gatePill({ gate: { blockedMs: blocked, releasedMs: blocked + 60_000 } }, zone)?.tone, "success");
+  assert.match(gatePill({ gate: { blockedMs: blocked, releasedMs: blocked + 60_000 } }, zone)!.label, /^Released at /);
 });
