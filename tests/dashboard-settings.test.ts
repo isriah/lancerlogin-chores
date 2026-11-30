@@ -3,11 +3,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addLabel, addPrompt, availableLabels, cardBody, channelGroups, chips, removeLabel, reportingStartText, savedChannelLabel, savedKey,
-  scheduleProblem, timeZoneName, type Label, type Settings,
+  joinOffset, meetingExample, offsetProblem, scheduleProblem, scheduleTip, splitOffset, timeZoneName, type Label, type Settings,
 } from "../src/dashboard/chores-settings-model.ts";
 
 const settings = (overrides: Partial<Settings> = {}): Settings => ({
   enabled: true, dryRun: true, revision: 7, assignTime: "15:00", reassignTime: "15:30", period: "week", discordChannelId: null,
+  scheduleMode: "fixed", assignOffsetMinutes: -30, reassignOffsetMinutes: 30, nextMeeting: null,
   excludedLabelIds: ["l-exempt"], teamLabelIds: ["l-cad"], reportingStartDate: "2026-09-07", timeZone: "America/Los_Angeles", ...overrides,
 });
 const labels: Label[] = [
@@ -18,8 +19,8 @@ const labels: Label[] = [
 ];
 
 test("each card sends only its own fields with the shared revision", () => {
-  const draft = { enabled: false, dryRun: false, assignTime: "16:00", reassignTime: "16:30", period: "day", discordChannelId: "ch1", excludedLabelIds: [], teamLabelIds: [] };
-  assert.deepEqual(cardBody("schedule", 7, draft), { revision: 7, assignTime: "16:00", reassignTime: "16:30", period: "day" });
+  const draft = { enabled: false, dryRun: false, scheduleMode: "meeting", assignTime: "16:00", reassignTime: "16:30", assignOffsetMinutes: -15, reassignOffsetMinutes: 45, period: "day", discordChannelId: "ch1", excludedLabelIds: [], teamLabelIds: [] };
+  assert.deepEqual(cardBody("schedule", 7, draft), { revision: 7, scheduleMode: "meeting", assignTime: "16:00", reassignTime: "16:30", assignOffsetMinutes: -15, reassignOffsetMinutes: 45, period: "day" });
   assert.deepEqual(cardBody("discord", 7, draft), { revision: 7, discordChannelId: "ch1" });
   assert.deepEqual(cardBody("who", 7, draft), { revision: 7, excludedLabelIds: [], teamLabelIds: [] });
   assert.deepEqual(cardBody("chores", 7, draft), { revision: 7, enabled: false, dryRun: false });
@@ -73,4 +74,30 @@ test("Discord channels group under their categories in Discord's order, and a sa
   assert.equal(savedChannelLabel("2", channels), "#chores");
   assert.equal(savedChannelLabel("9", channels), "The saved channel (no longer visible to the bot)");
   assert.equal(savedChannelLabel("9", undefined), "The saved channel");
+});
+
+test("meeting-relative offsets: minutes and before or after, the replacement after the assignment", () => {
+  assert.deepEqual(splitOffset(-30), { minutes: 30, after: false });
+  assert.deepEqual(splitOffset(45), { minutes: 45, after: true });
+  assert.deepEqual(splitOffset(0), { minutes: 0, after: true });
+  assert.equal(joinOffset(30, false), -30);
+  assert.equal(joinOffset(30, true), 30);
+  assert.equal(offsetProblem({ minutes: 30, after: false }, { minutes: 30, after: true }), undefined);
+  assert.equal(offsetProblem({ minutes: 30, after: false }, { minutes: 10, after: false }), undefined, "10 before comes after 30 before");
+  assert.equal(offsetProblem({ minutes: 10, after: false }, { minutes: 30, after: false })?.field, "reassignOffsetMinutes");
+  assert.equal(offsetProblem({ minutes: 15, after: true }, { minutes: 15, after: true })?.field, "reassignOffsetMinutes");
+  assert.equal(offsetProblem({ minutes: Number.NaN, after: false }, { minutes: 30, after: true })?.field, "assignOffsetMinutes");
+  assert.equal(offsetProblem({ minutes: 30, after: false }, { minutes: 721, after: true })?.field, "reassignOffsetMinutes");
+  assert.equal(offsetProblem({ minutes: 2.5, after: false }, { minutes: 30, after: true })?.field, "assignOffsetMinutes");
+});
+
+test("the Schedule tooltip names the time zone and the next meeting's times", () => {
+  assert.match(scheduleTip("America/Los_Angeles"), /Pacific Time/);
+  assert.match(scheduleTip("America/Los_Angeles"), /up to 5 minutes/);
+  const next = { date: "2026-11-30", label: "Monday, November 30", title: "Test build session", startsAt: "2026-12-01T01:00:00.000Z" };
+  assert.equal(meetingExample(next, -30, 30, "America/Los_Angeles"), "Next meeting: Test build session, Monday, November 30 at 5:00 PM. Chores are assigned at 4:30 PM and absent members replaced at 5:30 PM.");
+  // Held inside the day, as the job holds them.
+  const late = { ...next, startsAt: "2026-12-01T07:45:00.000Z" };
+  assert.match(meetingExample(late, -30, 60, "America/Los_Angeles")!, /assigned at 11:15 PM and absent members replaced at 11:59 PM/);
+  assert.equal(meetingExample(null, -30, 30, "America/Los_Angeles"), undefined);
 });

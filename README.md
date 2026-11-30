@@ -39,6 +39,12 @@ Chores has no People database of its own. Core's people matching (**Settings > I
 2. On the Chores setup screen, paste each database's link, choose **Read columns**, check the matches and choose **Save**. Chores verifies both databases as soon as both are saved.
 3. Run the **Person-write check**: Chores adds one "TEST – Person write check – date" row to the Chore log with Person set to an account you choose from Core's copy of People, reads it back and moves only that row to Notion's trash. Notion notifies that person, so use a test account that has agreed to it.
 4. In **Settings > Modules > Chores**, turn Chores on. It starts in dry-run, which reads Notion and counts what it would change but writes nothing.
+5. Under **Schedule**, choose **When chores run**:
+   - **At fixed times of day:** the assignment and replacement passes run at the same times every meeting day.
+   - **Relative to the meeting's start time:** each pass runs a number of minutes before or after the start of the day's first required meeting, up to 12 hours either way.
+   
+   If a meeting moves after chores are assigned, the assignments stay and the replacement time follows the meeting.
+6. Under **Who gets chores and how they're paired**, add the labels whose members never get chores, and the team labels to pair across.
 
 Coaches: chores go to members checked in at a required meeting. If someone forgot to scan, check them in from the dashboard, which counts as present. An attendance correction does not count.
 

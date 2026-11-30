@@ -7,10 +7,12 @@ import { RequestError, adminRoute, errorText, request } from "./chores-http.ts";
 import { integrationsLabel, integrationsPath } from "./chores-model.ts";
 import {
   addLabel, addPrompt, availableLabels, cardBody, channelGroups, chips, configurationLabel, configurationPath, discordLabel, discordPath,
-  labelsLabel, labelsPath, removeLabel, reportingStartText, savedChannelLabel, savedKey, sameIds, scheduleProblem, timeZoneName,
+  joinOffset, labelsLabel, labelsPath, listsTip, meetingExample, neverTip, offsetLimit, offsetProblem, pairTip, removeLabel, replaceTip,
+  reportingStartText, savedChannelLabel, savedKey, sameIds, scheduleProblem, scheduleTip, splitOffset,
   type CardId, type Channel, type ChannelsReply, type ChipList, type Label, type Settings,
 } from "./chores-settings-model.ts";
 import { DatabasesCard, WriteCheckCard, useSetupStatus } from "./chores-setup";
+import { InfoTip } from "./chores-info-tip";
 import { LoadState, Notice, Pill } from "./chores-ui";
 
 type Navigate = DashboardNavigate;
@@ -75,25 +77,60 @@ function SettingsCard(props: CardProps) {
 function ScheduleCard(props: CardProps) {
   const { settings, onReload, navigate } = props;
   const ids = useId();
-  const [draft, setDraft] = useDraft("schedule", settings, (value) => ({ assignTime: value.assignTime, reassignTime: value.reassignTime, period: value.period }));
+  const [draft, setDraft] = useDraft("schedule", settings, (value) => ({
+    scheduleMode: value.scheduleMode, assignTime: value.assignTime, reassignTime: value.reassignTime, period: value.period,
+    assign: splitOffset(value.assignOffsetMinutes), reassign: splitOffset(value.reassignOffsetMinutes),
+  }));
   const { busy, notice, invalid, save, refuse } = useCardSave("schedule", props);
-  const problem = scheduleProblem(draft.assignTime, draft.reassignTime);
+  const meeting = draft.scheduleMode === "meeting";
+  const problem = meeting ? offsetProblem(draft.assign, draft.reassign) : scheduleProblem(draft.assignTime, draft.reassignTime);
   function submit() {
     if (problem) { refuse(problem.field, problem.text); return; }
-    void save(draft, "Schedule saved.");
+    void save({
+      scheduleMode: draft.scheduleMode, assignTime: draft.assignTime, reassignTime: draft.reassignTime, period: draft.period,
+      assignOffsetMinutes: joinOffset(draft.assign.minutes, draft.assign.after), reassignOffsetMinutes: joinOffset(draft.reassign.minutes, draft.reassign.after),
+    }, "Schedule saved.");
   }
   const bad = (field: string) => invalid === field || problem?.field === field;
+  const described = (field: string) => problem?.field === field ? `${ids}problem` : undefined;
+  const example = meeting ? meetingExample(settings.nextMeeting, joinOffset(draft.assign.minutes, draft.assign.after), joinOffset(draft.reassign.minutes, draft.reassign.after), settings.timeZone) : undefined;
+  const offset = (key: "assign" | "reassign", field: "assignOffsetMinutes" | "reassignOffsetMinutes", labelId: string) => <div className="ch-offset">
+    <input className="ui-control" type="number" inputMode="numeric" min={0} max={offsetLimit} step={5} required aria-label="Minutes" aria-describedby={[labelId, described(field)].filter(Boolean).join(" ")} aria-invalid={bad(field) || undefined}
+      value={Number.isFinite(draft[key].minutes) ? draft[key].minutes : ""} onChange={(event) => setDraft({ ...draft, [key]: { ...draft[key], minutes: event.target.value === "" ? Number.NaN : Number(event.target.value) } })} />
+    <span>min</span>
+    <select className="ui-control ui-native-select" aria-label="Before or after the meeting starts" aria-describedby={labelId} value={draft[key].after ? "after" : "before"} onChange={(event) => setDraft({ ...draft, [key]: { ...draft[key], after: event.target.value === "after" } })}>
+      <option value="before">before</option>
+      <option value="after">after</option>
+    </select>
+    <span>start</span>
+  </div>;
   return <Card title="Schedule">
+    <fieldset className="ch-radios ch-sched-mode">
+      <legend className="field-label-with-info"><strong>When chores run</strong><InfoTip label="About when chores run">{scheduleTip(settings.timeZone)}{example && <><br /><br /><b>{example}</b></>}</InfoTip></legend>
+      <label className="ch-choice"><input type="radio" name={`${ids}mode`} value="fixed" checked={!meeting} onChange={() => setDraft({ ...draft, scheduleMode: "fixed" })} /><span>At fixed times of day</span></label>
+      <label className="ch-choice"><input type="radio" name={`${ids}mode`} value="meeting" checked={meeting} onChange={() => setDraft({ ...draft, scheduleMode: "meeting" })} /><span>Relative to the meeting's start time</span></label>
+    </fieldset>
+    {!meeting && <div className="ch-fields ch-sched-fields">
+      <div className="ch-field">
+        <span className="field-label-with-info"><label htmlFor={`${ids}assign`}><strong>Assign chores at</strong></label></span>
+        <input id={`${ids}assign`} className="ui-control" type="time" required value={draft.assignTime} aria-invalid={bad("assignTime") || undefined} aria-describedby={described("assignTime")} onChange={(event) => setDraft({ ...draft, assignTime: event.target.value })} />
+      </div>
+      <div className="ch-field">
+        <span className="field-label-with-info"><label htmlFor={`${ids}reassign`}><strong>Replace absent members at</strong></label><InfoTip label="About replacing absent members">{replaceTip}</InfoTip></span>
+        <input id={`${ids}reassign`} className="ui-control" type="time" required value={draft.reassignTime} aria-invalid={bad("reassignTime") || undefined} aria-describedby={described("reassignTime")} onChange={(event) => setDraft({ ...draft, reassignTime: event.target.value })} />
+      </div>
+    </div>}
+    {meeting && <div className="ch-fields ch-sched-fields">
+      <div className="ch-field" role="group" aria-labelledby={`${ids}off-assign`}>
+        <span className="field-label-with-info"><strong id={`${ids}off-assign`}>Assign chores</strong></span>
+        {offset("assign", "assignOffsetMinutes", `${ids}off-assign`)}
+      </div>
+      <div className="ch-field" role="group" aria-labelledby={`${ids}off-reassign`}>
+        <span className="field-label-with-info"><strong id={`${ids}off-reassign`}>Replace absent members</strong><InfoTip label="About replacing absent members">{replaceTip}</InfoTip></span>
+        {offset("reassign", "reassignOffsetMinutes", `${ids}off-reassign`)}
+      </div>
+    </div>}
     <div className="ch-fields">
-      <div className="ch-field">
-        <label htmlFor={`${ids}assign`}><strong>Assign chores at</strong></label>
-        <input id={`${ids}assign`} className="ui-control" type="time" required value={draft.assignTime} aria-invalid={bad("assignTime") || undefined} aria-describedby={problem?.field === "assignTime" ? `${ids}problem` : undefined} onChange={(event) => setDraft({ ...draft, assignTime: event.target.value })} />
-      </div>
-      <div className="ch-field">
-        <label htmlFor={`${ids}reassign`}><strong>Replace absent members at</strong></label>
-        <input id={`${ids}reassign`} className="ui-control" type="time" required value={draft.reassignTime} aria-invalid={bad("reassignTime") || undefined} aria-describedby={`${ids}reassign-help${problem?.field === "reassignTime" ? ` ${ids}problem` : ""}`} onChange={(event) => setDraft({ ...draft, reassignTime: event.target.value })} />
-        <span className="field-help" id={`${ids}reassign-help`}>Anyone assigned who is not checked in by then is replaced, for today only.</span>
-      </div>
       <div className="ch-field">
         <label htmlFor={`${ids}period`}><strong>Crew</strong></label>
         <select id={`${ids}period`} className="ui-control ui-native-select" value={draft.period} aria-invalid={invalid === "period" || undefined} onChange={(event) => setDraft({ ...draft, period: event.target.value === "day" ? "day" : "week" })}>
@@ -103,15 +140,14 @@ function ScheduleCard(props: CardProps) {
       </div>
     </div>
     {problem && <p className="field-help ch-field-error" id={`${ids}problem`}>{problem.text}</p>}
-    <p className="field-help">Chores run only on days with a required meeting. Times are in the installation's time zone, {timeZoneName(settings.timeZone)}.</p>
     <p className="field-help">{reportingStartText(settings.reportingStartDate)} Change it in <AppLink href={configurationPath} navigate={navigate}>{configurationLabel}</AppLink>.</p>
     <CardNoticeView notice={notice} onReload={onReload} />
     <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={submit}>{busy ? "Saving..." : "Save schedule"}</button></div>
   </Card>;
 }
 
-function ChipField({ list, title, addLabel: addAria, help, ids, labels, lists, onChange, disabled }: {
-  list: ChipList; title: string; addLabel: string; help?: string; ids: string; labels: readonly Label[];
+function ChipField({ list, title, tip, tipLabel, addLabel: addAria, ids, labels, lists, onChange, disabled }: {
+  list: ChipList; title: string; tip: string; tipLabel: string; addLabel: string; ids: string; labels: readonly Label[];
   lists: { excludedLabelIds: readonly string[]; teamLabelIds: readonly string[] }; onChange: (lists: { excludedLabelIds: string[]; teamLabelIds: string[] }) => void; disabled: boolean;
 }) {
   const select = useRef<HTMLSelectElement>(null);
@@ -119,7 +155,7 @@ function ChipField({ list, title, addLabel: addAria, help, ids, labels, lists, o
   const available = availableLabels(labels, lists.excludedLabelIds, lists.teamLabelIds);
   const missing = chosen.some((chip) => chip.missing);
   return <div className="ch-field">
-    <span id={`${ids}${list}`}><strong>{title}</strong></span>
+    <span className="field-label-with-info"><strong id={`${ids}${list}`}>{title}</strong><InfoTip label={tipLabel}>{tip}</InfoTip></span>
     <div className="report-filter-chips ch-chips" role="group" aria-labelledby={`${ids}${list}`}>
       {chosen.length ? chosen.map((chip) => <span className="report-filter-chip-group" key={chip.id}>
         <span className={`ui-button report-filter-chip${chip.missing ? " ch-chip-missing" : ""}`}>{chip.name}{chip.archived && " (archived)"}</span>
@@ -131,7 +167,6 @@ function ChipField({ list, title, addLabel: addAria, help, ids, labels, lists, o
       <option value="">{addPrompt(available.length)}</option>
       {available.map((label) => <option key={label.id} value={label.id}>{label.name}</option>)}
     </select>
-    {help && <span className="field-help">{help}</span>}
   </div>;
 }
 
@@ -149,12 +184,12 @@ function WhoCard(props: CardProps) {
   }
   useEffect(() => { void loadLabels(); }, []);
   const changed = !sameIds(draft.excludedLabelIds, settings.excludedLabelIds) || !sameIds(draft.teamLabelIds, settings.teamLabelIds);
-  return <Card title="Who gets chores">
+  return <Card title="Who gets chores and how they're paired">
     <LoadState loading={!labels && !labelsError} error={labelsError} label="labels" onRetry={() => void loadLabels()} />
     {labels && <>
-      <ChipField list="excludedLabelIds" title="Never assign members with these labels" addLabel="Add a label members with it never get chores" ids={ids} labels={labels} lists={draft} onChange={setDraft} disabled={busy} />
-      <ChipField list="teamLabelIds" title="Team labels" addLabel="Add a team label" help="For a chore that needs two or more people, Chores tries to pair people from different teams." ids={ids} labels={labels} lists={draft} onChange={setDraft} disabled={busy} />
-      <p className="field-help">Labels are managed in <AppLink href={labelsPath} navigate={navigate}>{labelsLabel}</AppLink>. A label can be in one list only, so each Add list leaves out the labels already chosen in either list.</p>
+      <ChipField list="excludedLabelIds" title="Never assign members with these labels" tip={neverTip} tipLabel="About never assigning" addLabel="Add a label whose members never get chores" ids={ids} labels={labels} lists={draft} onChange={setDraft} disabled={busy} />
+      <ChipField list="teamLabelIds" title="Pair across these teams" tip={pairTip} tipLabel="About pairing across teams" addLabel="Add a team label" ids={ids} labels={labels} lists={draft} onChange={setDraft} disabled={busy} />
+      <p className="field-help ch-label-foot">Labels are managed in <AppLink href={labelsPath} navigate={navigate}>{labelsLabel}</AppLink>.<InfoTip label="About the two label lists">{listsTip}</InfoTip></p>
       {changed && <p className="field-help ch-pending">Not saved yet.</p>}
     </>}
     <CardNoticeView notice={notice} onReload={onReload} />

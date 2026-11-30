@@ -6,5 +6,9 @@
   {
     "name": "0002_people_matching_moved_to_core.sql",
     "sha256": "342a17fcef2171dbf9c62b9c8ef3ee78dec319e38c6ceb7f5f94be25f26428f1"
+  },
+  {
+    "name": "0003_meeting_relative_times.sql",
+    "sha256": "68017a9729a7d4bd3e7f640b902b8004c2a0f0865644638592ef92eb67c74135"
   }
 ]

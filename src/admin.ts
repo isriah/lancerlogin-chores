@@ -5,35 +5,47 @@ import { listLabels, reportingStartDate, type D1Database } from "@lancerlogin/mo
 import { requireAdmin, type AdminRouteContext } from "./connection.ts";
 import { channelInfo, listChannels, validChannelId } from "./discord.ts";
 import { audit, installationId, json, object, refuse, type Database, type Statement } from "./http.ts";
-import { timeZone } from "./time.ts";
-import { todayRoute } from "./today.ts";
+import { localDate, timeZone } from "./time.ts";
+import { todayRoute, upcomingMeeting } from "./today.ts";
 
 export type Period = "week" | "day";
+/** When the passes run: at fixed times of day, or at offsets from the day's first required meeting. */
+export type ScheduleMode = "fixed" | "meeting";
 export type Settings = {
   readonly enabled: boolean; readonly dryRun: boolean; readonly revision: number;
   readonly assignTime: string; readonly reassignTime: string; readonly period: Period;
+  /** Offsets are signed minutes from the meeting's start: -30 is 30 minutes before it. */
+  readonly scheduleMode: ScheduleMode; readonly assignOffsetMinutes: number; readonly reassignOffsetMinutes: number;
   readonly discordChannelId: string | null;
   readonly excludedLabelIds: readonly string[]; readonly teamLabelIds: readonly string[];
 };
-export type SettingsView = Settings & { readonly reportingStartDate: string | null; readonly timeZone: string };
+export type SettingsView = Settings & {
+  readonly reportingStartDate: string | null; readonly timeZone: string;
+  /** The next required meeting that has not started, for the Schedule card's example. */
+  readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
+};
 
 export const defaultSettingsSql = "INSERT OR IGNORE INTO chores_settings(installation_id,updated_ms) VALUES (?,?)";
 const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
 const labelLimit = 100;
+/** Offsets reach at most 12 hours either side of the meeting's start. */
+export const offsetLimit = 720;
 
-type SettingsRow = { enabled: number; dryRun: number; revision: number; assignTime: string; reassignTime: string; period: string; channel: string | null };
+type SettingsRow = { enabled: number; dryRun: number; revision: number; assignTime: string; reassignTime: string; period: string; channel: string | null; mode: string; assignOffset: number; reassignOffset: number };
 
 /** The saved settings and label rules, creating the default row on first read. */
 export async function readSettings(db: Database, now: number): Promise<Settings> {
   await db.prepare(defaultSettingsSql).bind(installationId, now).run();
   const [row, rules] = await Promise.all([
-    db.prepare("SELECT enabled,dry_run AS dryRun,revision,assign_time AS assignTime,reassign_time AS reassignTime,period,discord_channel_id AS channel FROM chores_settings WHERE installation_id=?").bind(installationId).first<SettingsRow>(),
+    db.prepare("SELECT enabled,dry_run AS dryRun,revision,assign_time AS assignTime,reassign_time AS reassignTime,period,discord_channel_id AS channel,schedule_mode AS mode,assign_offset_minutes AS assignOffset,reassign_offset_minutes AS reassignOffset FROM chores_settings WHERE installation_id=?").bind(installationId).first<SettingsRow>(),
     db.prepare("SELECT label_id AS labelId,role FROM chores_label_rules WHERE installation_id=? ORDER BY label_id").bind(installationId).all<{ labelId: string; role: string }>(),
   ]);
   const ruleRows = rules.results ?? [];
   return {
     enabled: row?.enabled === 1, dryRun: row?.dryRun !== 0, revision: Number(row?.revision ?? 0),
     assignTime: row?.assignTime ?? "15:00", reassignTime: row?.reassignTime ?? "15:30", period: row?.period === "day" ? "day" : "week",
+    scheduleMode: row?.mode === "meeting" ? "meeting" : "fixed",
+    assignOffsetMinutes: Number(row?.assignOffset ?? -30), reassignOffsetMinutes: Number(row?.reassignOffset ?? 30),
     discordChannelId: row?.channel ?? null,
     excludedLabelIds: ruleRows.filter((rule) => rule.role === "excluded").map((rule) => rule.labelId),
     teamLabelIds: ruleRows.filter((rule) => rule.role === "team").map((rule) => rule.labelId),
@@ -43,7 +55,9 @@ export async function readSettings(db: Database, now: number): Promise<Settings>
 /** Settings with what the page shows beside them: Attendance's reporting start date and the time zone. */
 export async function settingsView(db: Database, now: number): Promise<SettingsView> {
   const [settings, zone, starts] = await Promise.all([readSettings(db, now), timeZone(db), seasonStart(db)]);
-  return { ...settings, reportingStartDate: starts, timeZone: zone };
+  let next: SettingsView["nextMeeting"] = null;
+  try { next = await upcomingMeeting(db, now, localDate(now, zone)); } catch { next = null; }
+  return { ...settings, reportingStartDate: starts, timeZone: zone, nextMeeting: next };
 }
 
 /** Attendance's reporting start date: where "this season" starts for fair picking and the Chores reports. */
@@ -60,12 +74,17 @@ const labelList = (value: unknown, field: string): string[] | Response => {
 /** PUT /settings: { revision, ...any of the settings fields }. */
 async function saveSettings(context: AdminRouteContext, db: Database, actor: string, now: number): Promise<Response> {
   const input = object(await context.json(8192));
-  const allowed = ["revision", "enabled", "dryRun", "assignTime", "reassignTime", "period", "discordChannelId", "excludedLabelIds", "teamLabelIds"];
+  const allowed = ["revision", "enabled", "dryRun", "assignTime", "reassignTime", "period", "scheduleMode", "assignOffsetMinutes", "reassignOffsetMinutes", "discordChannelId", "excludedLabelIds", "teamLabelIds"];
   if (Object.keys(input).some((key) => !allowed.includes(key))) return refuse(400, "validation", "Send the settings fields only.");
   if (!Number.isSafeInteger(input.revision)) return refuse(400, "validation", "Reload the page and try again.");
   for (const key of ["enabled", "dryRun"]) if (key in input && typeof input[key] !== "boolean") return refuse(400, "validation", `Send ${key} as true or false.`, { field: key });
   for (const key of ["assignTime", "reassignTime"]) if (key in input && (typeof input[key] !== "string" || !timePattern.test(input[key] as string))) return refuse(400, "validation", "Enter a time such as 3:00 PM.", { field: key });
   if ("period" in input && input.period !== "week" && input.period !== "day") return refuse(400, "validation", "Choose a crew period.", { field: "period" });
+  if ("scheduleMode" in input && input.scheduleMode !== "fixed" && input.scheduleMode !== "meeting") return refuse(400, "validation", "Choose when chores run.", { field: "scheduleMode" });
+  for (const key of ["assignOffsetMinutes", "reassignOffsetMinutes"]) {
+    const value = input[key];
+    if (key in input && (!Number.isSafeInteger(value) || Math.abs(value as number) > offsetLimit)) return refuse(400, "validation", "Enter a number of minutes up to 720 (12 hours).", { field: key });
+  }
   if ("discordChannelId" in input && input.discordChannelId !== null && !validChannelId(input.discordChannelId)) return refuse(400, "validation", "Choose a Discord channel.", { field: "discordChannelId" });
   const current = await readSettings(db, now);
   if (input.revision !== current.revision) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");
@@ -75,9 +94,13 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
     assignTime: typeof input.assignTime === "string" ? input.assignTime : current.assignTime,
     reassignTime: typeof input.reassignTime === "string" ? input.reassignTime : current.reassignTime,
     period: (input.period ?? current.period) as Period,
+    scheduleMode: (input.scheduleMode ?? current.scheduleMode) as ScheduleMode,
+    assignOffsetMinutes: typeof input.assignOffsetMinutes === "number" ? input.assignOffsetMinutes : current.assignOffsetMinutes,
+    reassignOffsetMinutes: typeof input.reassignOffsetMinutes === "number" ? input.reassignOffsetMinutes : current.reassignOffsetMinutes,
     discordChannelId: "discordChannelId" in input ? input.discordChannelId as string | null : current.discordChannelId,
   };
-  if (next.reassignTime <= next.assignTime) return refuse(400, "validation", "The replacement time must be later than the assignment time.", { field: "reassignTime" });
+  if (next.scheduleMode === "fixed" && next.reassignTime <= next.assignTime) return refuse(400, "validation", "The replacement time must be later than the assignment time.", { field: "reassignTime" });
+  if (next.scheduleMode === "meeting" && next.reassignOffsetMinutes <= next.assignOffsetMinutes) return refuse(400, "validation", "Absent members must be replaced later than chores are assigned.", { field: "reassignOffsetMinutes" });
 
   // Label rules: a label in one list only, and only labels Core still has.
   let rules: { labelId: string; role: "excluded" | "team" }[] | undefined;
@@ -111,15 +134,15 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
     statements.push(db.prepare(`DELETE FROM chores_label_rules WHERE installation_id=? AND ${stillCurrent}`).bind(installationId, installationId, current.revision));
     for (const rule of rules) statements.push(db.prepare(`INSERT INTO chores_label_rules(installation_id,label_id,role,updated_ms) SELECT ?,?,?,? WHERE ${stillCurrent}`).bind(installationId, rule.labelId, rule.role, now, installationId, current.revision));
   }
-  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,dry_run=?,assign_time=?,reassign_time=?,period=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
-    .bind(next.enabled ? 1 : 0, next.dryRun ? 1 : 0, next.assignTime, next.reassignTime, next.period, next.discordChannelId, now, installationId, current.revision));
+  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,dry_run=?,assign_time=?,reassign_time=?,period=?,schedule_mode=?,assign_offset_minutes=?,reassign_offset_minutes=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
+    .bind(next.enabled ? 1 : 0, next.dryRun ? 1 : 0, next.assignTime, next.reassignTime, next.period, next.scheduleMode, next.assignOffsetMinutes, next.reassignOffsetMinutes, next.discordChannelId, now, installationId, current.revision));
   const results = await db.batch(statements);
   if (results.at(-1)?.meta?.changes !== 1) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");
 
   const changes = [
     next.enabled !== current.enabled ? (next.enabled ? "chores.enabled" : "chores.disabled") : "",
     next.dryRun !== current.dryRun ? (next.dryRun ? "chores.dry_run_on" : "chores.dry_run_off") : "",
-    next.assignTime !== current.assignTime || next.reassignTime !== current.reassignTime || next.period !== current.period ? "chores.schedule_changed" : "",
+    next.assignTime !== current.assignTime || next.reassignTime !== current.reassignTime || next.period !== current.period || next.scheduleMode !== current.scheduleMode || next.assignOffsetMinutes !== current.assignOffsetMinutes || next.reassignOffsetMinutes !== current.reassignOffsetMinutes ? "chores.schedule_changed" : "",
     next.discordChannelId !== current.discordChannelId ? "chores.discord_channel_changed" : "",
     rules ? "chores.label_rules_changed" : "",
   ].filter(Boolean);

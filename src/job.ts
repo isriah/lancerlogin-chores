@@ -6,7 +6,7 @@
 // Order: plan, Discord (the ping only needs links to the chore pages, so it is on time even when Notion is slow), Notion
 // writes, then the catalogue refresh and the Done sync. An unclear Discord send or Notion create is never repeated
 // blindly: a Discord send waits for an Admin's Retry, and a Notion create is resolved by reading that day's Chore log.
-import { listActiveRosterWithLabels, listNotionPeopleAccounts, type D1Database } from "@lancerlogin/module-sdk/api";
+import { listActiveRosterWithLabels, listNotionPeopleAccounts, meetingsOnLocalDate, type D1Database } from "@lancerlogin/module-sdk/api";
 import { readSettings, type Settings } from "./admin.ts";
 import { parseSchema, readConnection, recordRefusal, type ConnectionRow } from "./connection.ts";
 import { assignmentPost, replacementReply, sendMessage, type DiscordService, type PostLine } from "./discord.ts";
@@ -14,6 +14,7 @@ import { installationId, type Database, type Statement } from "./http.ts";
 import { AppError, ChoresNotion, canonicalId, pageProperty, plainText, statusValue, validNotionUrl, type Schema } from "./notion.ts";
 import type { NotionService } from "@lancerlogin/module-sdk/api";
 import { assignPass, loadDay, replacementPass, skipPass } from "./run.ts";
+import { passTimes, toMinutes, type PassTimes } from "./schedule.ts";
 import { localDate, localTime, timeZone } from "./time.ts";
 
 export type JobServices = { readonly notion: NotionService; readonly discord: DiscordService };
@@ -58,12 +59,14 @@ export async function step(db: Database, services: JobServices, now: number): Pr
   // 1. The day's passes, when due. When the catalogue is empty or stale, one sweep of it runs first (finished or failed),
   // then the pass goes ahead with what is there, so an empty Chores database or a Notion outage can't hold the pass up.
   const time = localTime(now, zone);
-  const plan = await duePass(db, settings, date, time);
+  // Meeting mode reads today's required meetings for their start; fixed mode needs no read.
+  const meetings = settings.scheduleMode === "meeting" ? await meetingsOnLocalDate(db as unknown as D1Database, installationId, date, { requiredOnly: true }) : undefined;
+  const times = passTimes(settings, meetings, zone);
+  const plan = times ? await duePass(db, settings, times, date, time) : undefined;
   if (plan) {
     const stale = !catalog?.count || (catalog.oldest ?? 0) < now - catalogStale;
     if (plan === "assign" && stale && notionOk) {
-      const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
-      const dueMs = now - (minutes(time) - minutes(settings.assignTime) + 1) * minute;
+      const dueMs = now - (toMinutes(time) - toMinutes(times!.assign) + 1) * minute;
       const sync = await readSync(db, "catalog");
       const tried = sync?.phase !== "read" && (sync?.finishedMs ?? 0) >= dueMs;
       if (!tried) return catalogStep(db, services, schema!, connection, now, true);
@@ -83,12 +86,12 @@ export async function step(db: Database, services: JobServices, now: number): Pr
 }
 
 /** Which pass is due now, if any: the assignment pass from its time, the replacement pass from its time after that. */
-async function duePass(db: Database, settings: Settings, date: string, time: string): Promise<"assign" | "reassign" | undefined> {
-  if (time < settings.assignTime) return undefined;
+async function duePass(db: Database, settings: Settings, times: PassTimes, date: string, time: string): Promise<"assign" | "reassign" | undefined> {
+  if (time < times.assign) return undefined;
   const runs = await db.prepare("SELECT pass,status FROM chores_runs WHERE installation_id=? AND run_date=? AND dry_run=?").bind(installationId, date, settings.dryRun ? 1 : 0).all<{ pass: string; status: string }>();
   const assign = (runs.results ?? []).find((run) => run.pass === "assign");
   if (!assign) return "assign";
-  if (assign.status === "skipped" || time < settings.reassignTime) return undefined;
+  if (assign.status === "skipped" || time < times.reassign) return undefined;
   return (runs.results ?? []).some((run) => run.pass === "reassign") ? undefined : "reassign";
 }
 

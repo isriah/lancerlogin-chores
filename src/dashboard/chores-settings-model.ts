@@ -13,12 +13,15 @@ export type Settings = {
   readonly enabled: boolean; readonly dryRun: boolean; readonly revision: number;
   readonly assignTime: string; readonly reassignTime: string;
   readonly period: "week" | "day";
+  /** "meeting": the passes run at offsets (signed minutes; -30 is 30 minutes before) from the first required meeting's start. */
+  readonly scheduleMode: "fixed" | "meeting"; readonly assignOffsetMinutes: number; readonly reassignOffsetMinutes: number;
   readonly discordChannelId: string | null;
   readonly excludedLabelIds: readonly string[]; readonly teamLabelIds: readonly string[];
   readonly reportingStartDate: string | null;
   readonly timeZone: string;
+  readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
 };
-export type SettingsField = Exclude<keyof Settings, "revision" | "reportingStartDate" | "timeZone">;
+export type SettingsField = Exclude<keyof Settings, "revision" | "reportingStartDate" | "timeZone" | "nextMeeting">;
 export type Label = { readonly id: string; readonly name: string; readonly active: boolean };
 export type Channel = { readonly id: string; readonly name: string; readonly category: string | null };
 export type ChannelsReply = { readonly connected: true; readonly channels: readonly Channel[] } | { readonly connected: false };
@@ -26,7 +29,7 @@ export type ChannelsReply = { readonly connected: true; readonly channels: reado
 /** The fields each card saves, so a card never sends another card's unsaved edits. */
 export const cardFields = {
   chores: ["enabled", "dryRun"],
-  schedule: ["assignTime", "reassignTime", "period"],
+  schedule: ["scheduleMode", "assignTime", "reassignTime", "assignOffsetMinutes", "reassignOffsetMinutes", "period"],
   who: ["excludedLabelIds", "teamLabelIds"],
   discord: ["discordChannelId"],
 } as const satisfies Record<string, readonly SettingsField[]>;
@@ -52,6 +55,50 @@ export function scheduleProblem(assignTime: string, reassignTime: string): { fie
   if (reassignTime <= assignTime) return { field: "reassignTime", text: `The replacement time must be later than the assignment time, ${clockText(assignTime)}.` };
   return undefined;
 }
+
+export const offsetLimit = 720;
+
+/** A signed offset as the card shows it: minutes, and before or after the start. */
+export function splitOffset(offset: number): { minutes: number; after: boolean } {
+  return { minutes: Math.abs(offset), after: offset >= 0 };
+}
+export const joinOffset = (minutes: number, after: boolean) => after ? minutes : -minutes;
+
+/** The meeting-relative schedule's problem, or undefined: whole minutes up to 12 hours, and the replacement after the assignment. */
+export function offsetProblem(assign: { minutes: number; after: boolean }, reassign: { minutes: number; after: boolean }): { field: "assignOffsetMinutes" | "reassignOffsetMinutes"; text: string } | undefined {
+  const valid = (value: number) => Number.isInteger(value) && value >= 0 && value <= offsetLimit;
+  if (!valid(assign.minutes)) return { field: "assignOffsetMinutes", text: "Enter whole minutes, up to 720 (12 hours), for assigning chores." };
+  if (!valid(reassign.minutes)) return { field: "reassignOffsetMinutes", text: "Enter whole minutes, up to 720 (12 hours), for replacing absent members." };
+  if (joinOffset(reassign.minutes, reassign.after) <= joinOffset(assign.minutes, assign.after)) return { field: "reassignOffsetMinutes", text: "Absent members must be replaced later than chores are assigned." };
+  return undefined;
+}
+
+/** The words in the Schedule card's tooltips. */
+export function scheduleTip(timeZone: string): string {
+  return `Chores run only on days with a required meeting, in the installation's time zone (${timeZoneName(timeZone)}). Chores checks every 5 minutes, so a pass can start up to 5 minutes after its time. Relative times count from the first required meeting of the day; if a meeting moves after chores are assigned, the assignments stay and the replacement time follows the meeting.`;
+}
+/** HH:MM of an instant in the installation's time zone. */
+function zoneClock(ms: number, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(ms);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "00";
+  return `${get("hour")}:${get("minute")}`;
+}
+
+/** The example for the next meeting with the offsets being edited, held inside the day as the job holds them. */
+export function meetingExample(next: Settings["nextMeeting"], assignOffset: number, reassignOffset: number, timeZone: string): string | undefined {
+  if (!next) return undefined;
+  const start = Date.parse(next.startsAt);
+  if (!Number.isFinite(start)) return undefined;
+  const clock = zoneClock(start, timeZone);
+  const base = Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+  const at = (offset: number) => { const value = Math.min(23 * 60 + 59, Math.max(0, base + offset)); return clockText(`${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`); };
+  return `Next meeting: ${next.title}, ${next.label} at ${clockText(clock)}. Chores are assigned at ${at(assignOffset)} and absent members replaced at ${at(reassignOffset)}.`;
+}
+
+export const replaceTip = "Anyone assigned who is not checked in by then is replaced, for today only.";
+export const neverTip = "Members with any of these labels are never picked for a chore, for example mentors, coaches and parent volunteers.";
+export const pairTip = "For a chore that needs two or more people, Chores tries to pair members with different team labels, for example one from Mechanical and one from Programming. A member with no team label can still be picked.";
+export const listsTip = "A label can be in one list only, so each Add list leaves out the labels already chosen in the other.";
 
 /** The time zone in words, such as "Pacific Time", falling back to its IANA name. */
 export function timeZoneName(timeZone: string): string {

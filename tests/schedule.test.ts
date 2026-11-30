@@ -1,0 +1,38 @@
+// When the passes are due: fixed times, or offsets from the day's first required meeting; and old backups. Synthetic data only.
+import "./helpers/sdk-hooks.ts";
+import test from "node:test";
+import assert from "node:assert/strict";
+const { passTimes } = await import("../src/schedule.ts");
+const { backupVersion, normalizeBackup } = await import("../src/backup.ts");
+
+const zone = "America/New_York";
+const fixed = { scheduleMode: "fixed" as const, assignTime: "15:00", reassignTime: "15:30", assignOffsetMinutes: -30, reassignOffsetMinutes: 30 };
+const meeting = { ...fixed, scheduleMode: "meeting" as const };
+
+test("fixed mode uses the saved times, with or without a meeting", () => {
+  assert.deepEqual(passTimes(fixed, undefined, zone), { assign: "15:00", reassign: "15:30" });
+  assert.deepEqual(passTimes(fixed, [], zone), { assign: "15:00", reassign: "15:30" });
+});
+
+test("meeting mode counts from the first required meeting's start, in the installation's time zone", () => {
+  // 18:00 and 22:00 UTC on 2026-11-30 are 1:00 PM and 5:00 PM in New York; the earlier one counts, whatever the order.
+  const meetings = [{ startsAt: "2026-11-30T22:00:00.000Z" }, { startsAt: "2026-11-30T18:00:00.000Z" }];
+  assert.deepEqual(passTimes(meeting, meetings, zone), { assign: "12:30", reassign: "13:30" });
+  assert.deepEqual(passTimes({ ...meeting, assignOffsetMinutes: 0, reassignOffsetMinutes: 90 }, meetings, zone), { assign: "13:00", reassign: "14:30" });
+});
+
+test("meeting mode has nothing due without a meeting, and holds times inside the day", () => {
+  assert.equal(passTimes(meeting, [], zone), undefined);
+  assert.equal(passTimes(meeting, undefined, zone), undefined, "Attendance unavailable");
+  // 12:20 AM and 11:50 PM local.
+  assert.deepEqual(passTimes(meeting, [{ startsAt: "2026-11-30T05:20:00.000Z" }], zone), { assign: "00:00", reassign: "00:50" });
+  assert.deepEqual(passTimes({ ...meeting, assignOffsetMinutes: 0, reassignOffsetMinutes: 30 }, [{ startsAt: "2026-12-01T04:50:00.000Z" }], zone), { assign: "23:50", reassign: "23:59" });
+});
+
+test("a version 1 backup restores on fixed times with the default offsets", () => {
+  assert.equal(backupVersion, 2);
+  const tables = normalizeBackup({ chores_settings: [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30" }], chores_label_rules: [] }, 1);
+  assert.deepEqual(tables.chores_settings, [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30", schedule_mode: "fixed", assign_offset_minutes: -30, reassign_offset_minutes: 30 }]);
+  const current = { chores_settings: [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20 }] };
+  assert.deepEqual(normalizeBackup(structuredClone(current), 2), current, "a current backup is left alone");
+});

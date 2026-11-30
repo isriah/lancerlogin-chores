@@ -5,6 +5,7 @@ import { type AdminRouteContext, readConnection, refusalProblem } from "./connec
 import { channelInfo, postTitle } from "./discord.ts";
 import { installationId, json, object, refuse, type Database } from "./http.ts";
 import { assignPass, loadDay, periodKey, reassignSlot, replacementPass, slotOptions, type Day, type PassResult } from "./run.ts";
+import { passTimes } from "./schedule.ts";
 
 type RunRow = { pass: "assign" | "reassign"; status: string; trigger: string; createdMs: number; skipReason: string | null; shortfall: number; discordState: string; discordMessageId: string | null; updatedMs: number };
 type AssignmentRow = { id: string; choreId: string; choreName: string; slot: number; memberId: string | null; memberName: string | null; status: "assigned" | "replacement" | "reassigned" | "unfilled"; notionState: string; done: number; createdMs: number };
@@ -26,6 +27,15 @@ const shortDate = (date: string) => new Intl.DateTimeFormat("en-US", { timeZone:
 const addDays = (date: string, days: number) => { const at = new Date(`${date}T12:00:00Z`); at.setUTCDate(at.getUTCDate() + days); return at.toISOString().slice(0, 10); };
 
 /** The next date within a week with a required meeting, for the "No chores today" card. One Attendance read per day looked at. */
+/** The next required meeting that has not started yet, today included, for the Schedule card's example. */
+export async function upcomingMeeting(db: Database, now: number, date: string) {
+  const today = await meetingsOnLocalDate(db as unknown as D1Database, installationId, date, { requiredOnly: true });
+  if (!today) return null;
+  const later = today.filter((meeting) => Date.parse(meeting.startsAt) > now).sort((x, y) => Date.parse(x.startsAt) - Date.parse(y.startsAt))[0];
+  if (later) return { date, label: weekdayLabel(date), title: later.title, startsAt: later.startsAt };
+  return nextMeeting(db, date);
+}
+
 async function nextMeeting(db: Database, date: string) {
   for (let add = 1; add <= 7; add++) {
     const day = addDays(date, add);
@@ -121,6 +131,7 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     } : null,
   } : null;
 
+  const times = passTimes(day.settings, day.meetings, day.zone);
   const assignedRun = Boolean(assign && assign.status !== "skipped");
   const filled = live.filter((row) => row.status !== "unfilled").length;
   const doneOf = live.filter((row) => row.status !== "unfilled").length;
@@ -128,7 +139,8 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
   return {
     date: day.date, weekday: weekdayLabel(day.date), enabled: day.settings.enabled, dryRun,
     meeting, nextMeeting: meeting ? null : await nextMeeting(db, day.date),
-    assignTime: day.settings.assignTime, reassignTime: day.settings.reassignTime, timeZone: day.zone,
+    // Today's effective times: in meeting mode, from the first required meeting's start as it is now.
+    assignTime: times?.assign ?? day.settings.assignTime, reassignTime: times?.reassign ?? day.settings.reassignTime, timeZone: day.zone,
     assign: passView(assign, assignments), reassign: passView(reassign, assignments),
     counts: { slots: live.length || day.chores.reduce((sum, chore) => sum + Math.max(1, chore.peopleNeeded), 0), filled, unfilled: live.length - filled, expected: day.expected.size, checkedIn: [...day.expected].filter((id) => day.present.has(id)).length, done: live.filter((row) => row.done === 1).length, doneOf },
     chores: day.chores,
