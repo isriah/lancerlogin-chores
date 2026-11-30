@@ -4,6 +4,14 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.0.1] - 2026-11-29
+
+Requires LancerLogin Core `>=2.1.0-beta.16 <3.0.0` (module SDK `^1.12.0`). [Release notes](docs/releases/v1.0.1.md).
+
+### Fixed
+
+- The replacement pass takes an absent member off their chore and leaves the slot unfilled when the member picked to replace them was hand-assigned another chore at the same moment; before, the absent member kept the chore.
+
 ## [1.0.0] - 2026-11-29
 
 Requires LancerLogin Core `>=2.1.0-beta.16 <3.0.0` (module SDK `^1.12.0`). [Release notes](docs/releases/v1.0.0.md).
