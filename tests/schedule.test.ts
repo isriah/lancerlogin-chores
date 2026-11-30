@@ -29,8 +29,11 @@ test("meeting mode has nothing due without a meeting, and holds times inside the
   assert.deepEqual(passTimes({ ...meeting, assignOffsetMinutes: 0, reassignOffsetMinutes: 30 }, [{ startsAt: "2026-12-01T04:50:00.000Z" }], zone), { assign: "23:50", reassign: "23:55" });
 });
 
-test("older backups restore on fixed times with the default offsets, the kiosk notice on, the gate off and pairing on", () => {
+test("older backups restore on fixed times with the default offsets, the kiosk notice on, the gate off and pairing on", async () => {
   assert.equal(backupVersion, 4);
+  const manifest = (await import("../src/manifest.ts")).default;
+  const api = (await import("../src/api.ts")).default as { backup: { version: number } };
+  assert.deepEqual([manifest.backup.version, api.backup.version], [backupVersion, backupVersion], "the manifest, the backup adapter and backup.ts agree");
   const tables = normalizeBackup({ chores_settings: [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30" }], chores_label_rules: [] }, 1);
   assert.deepEqual(tables.chores_settings, [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30", schedule_mode: "fixed", assign_offset_minutes: -30, reassign_offset_minutes: 30, kiosk_notice: 1, gate_mode: "off", pair_teams: 1 }]);
   const v2 = normalizeBackup({ chores_settings: [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20 }] }, 2);
