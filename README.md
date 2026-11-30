@@ -45,6 +45,13 @@ Chores has no People database of its own. Core's people matching (**Settings > I
    
    If a meeting moves after chores are assigned, the assignments stay and the replacement time follows the meeting.
 6. Under **Who gets chores and how they're paired**, add the labels whose members never get chores, and the team labels to pair across.
+7. Under **At the kiosk** (LancerLogin Core 2.1.0-beta.17 or later):
+   - **Show members their chore when they check in** adds the chore to the kiosk's welcome screen. It is on by default.
+   - **When a member checks out before their chore is Done** is **Let them check out** by default. The other choices:
+     - **Remind them** checks the member out and shows a reminder.
+     - **Don't let them check out** refuses the check-out until the chore is Done in Notion, or a coach taps **Release** on Today's chores. A member who leaves anyway can contest the missed check-out.
+
+   Done is copied from Notion every 5 minutes, and again within about a minute after the kiosk reminds or stops someone, so a member who has just ticked Done gets out on their next scan. When that copy is older than 15 minutes, or a kiosk is offline, replaying queued scans or running an older version, members check out as usual.
 
 Coaches: chores go to members checked in at a required meeting. If someone forgot to scan, check them in from the dashboard, which counts as present. An attendance correction does not count.
 

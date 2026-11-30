@@ -24,7 +24,8 @@ type Unit = "worked" | "idle";
 const minute = 60_000;
 const catalogEvery = 3 * 60 * minute;
 const catalogStale = 6 * 60 * minute;
-const doneEvery = 10 * minute;
+/** Done is copied on every run of the job (Core runs it every 5 minutes), and at once after the kiosk gate acts. */
+const doneEvery = 5 * minute;
 const deliveryDays = 7;
 const cronUnits = 6;
 

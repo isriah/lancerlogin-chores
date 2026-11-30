@@ -8,7 +8,7 @@ import {
 
 const settings = (overrides: Partial<Settings> = {}): Settings => ({
   enabled: true, dryRun: true, revision: 7, assignTime: "15:00", reassignTime: "15:30", period: "week", discordChannelId: null,
-  scheduleMode: "fixed", assignOffsetMinutes: -30, reassignOffsetMinutes: 30, nextMeeting: null,
+  scheduleMode: "fixed", assignOffsetMinutes: -30, reassignOffsetMinutes: 30, nextMeeting: null, kioskNotice: true, gateMode: "off",
   excludedLabelIds: ["l-exempt"], teamLabelIds: ["l-cad"], reportingStartDate: "2026-09-07", timeZone: "America/Los_Angeles", ...overrides,
 });
 const labels: Label[] = [
@@ -24,6 +24,7 @@ test("each card sends only its own fields with the shared revision", () => {
   assert.deepEqual(cardBody("discord", 7, draft), { revision: 7, discordChannelId: "ch1" });
   assert.deepEqual(cardBody("who", 7, draft), { revision: 7, excludedLabelIds: [], teamLabelIds: [] });
   assert.deepEqual(cardBody("chores", 7, draft), { revision: 7, enabled: false, dryRun: false });
+  assert.deepEqual(cardBody("kiosk", 7, { ...draft, kioskNotice: false, gateMode: "block" }), { revision: 7, kioskNotice: false, gateMode: "block" });
 });
 
 test("a save in one card leaves another card's unsaved edits alone", () => {

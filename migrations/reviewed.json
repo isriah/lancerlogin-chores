@@ -10,5 +10,9 @@
   {
     "name": "0003_meeting_relative_times.sql",
     "sha256": "68017a9729a7d4bd3e7f640b902b8004c2a0f0865644638592ef92eb67c74135"
+  },
+  {
+    "name": "0004_kiosk_gate.sql",
+    "sha256": "05d82f0bde4f201c4cc8b5ce8acde204b85e07cf58a20770b5dcf6e88567a6cf"
   }
 ]

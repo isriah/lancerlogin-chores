@@ -23,6 +23,9 @@ export type Assignment = {
   readonly done: boolean; readonly noNotionAccount: boolean;
   readonly replaces: string | null;
   readonly canReassign: boolean;
+  /** The kiosk gate today: when the member was first refused at check-out, and when a coach released them. */
+  readonly gate: { readonly blockedMs: number | null; readonly releasedMs: number | null } | null;
+  readonly canRelease: boolean;
 };
 export type PreviewPerson = { readonly name: string; readonly mention: boolean };
 export type Preview = {
@@ -42,6 +45,8 @@ export type Today = {
   readonly meeting: { readonly id: string; readonly title: string; readonly startsAt: string; readonly endsAt: string } | null;
   readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
   readonly assignTime: string; readonly reassignTime: string; readonly timeZone: string;
+  /** What the kiosk does at check-out today: "off" in dry-run. */
+  readonly gateMode: "off" | "warn" | "block";
   readonly assign: Pass | null; readonly reassign: Pass | null;
   readonly counts: { readonly slots: number; readonly filled: number; readonly unfilled: number; readonly expected: number; readonly checkedIn: number; readonly done: number; readonly doneOf: number };
   readonly chores: readonly TodayChore[];
@@ -72,6 +77,13 @@ export function clockText(value: string): string {
 }
 
 /** A moment in the installation's time zone, as "3:00 PM". */
+/** The kiosk gate's pill on a row: released wins over blocked, since it is the later state. */
+export function gatePill(row: Pick<Assignment, "gate">, timeZone: string): { label: string; tone: "success" | "warning" } | undefined {
+  if (row.gate?.releasedMs) return { label: `Released at ${timeOfDay(row.gate.releasedMs, timeZone)}`, tone: "success" };
+  if (row.gate?.blockedMs) return { label: `Blocked at check-out ${timeOfDay(row.gate.blockedMs, timeZone)}`, tone: "warning" };
+  return undefined;
+}
+
 export function timeOfDay(ms: number, timeZone: string): string {
   try { return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone }).format(ms); }
   catch { return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(ms); }

@@ -7,7 +7,7 @@ import { RequestError, adminRoute, errorText, request } from "./chores-http.ts";
 import { integrationsLabel, integrationsPath } from "./chores-model.ts";
 import {
   addLabel, addPrompt, availableLabels, cardBody, channelGroups, chips, configurationLabel, configurationPath, discordLabel, discordPath,
-  joinOffset, labelsLabel, labelsPath, listsTip, meetingExample, neverTip, offsetLimit, offsetProblem, pairTip, removeLabel, replaceTip,
+  blockTip, joinOffset, kioskTip, labelsLabel, noticeTip, warnTip, labelsPath, listsTip, meetingExample, neverTip, offsetLimit, offsetProblem, pairTip, removeLabel, replaceTip,
   reportingStartText, savedChannelLabel, savedKey, sameIds, scheduleProblem, scheduleTip, splitOffset,
   type CardId, type Channel, type ChannelsReply, type ChipList, type Label, type Settings,
 } from "./chores-settings-model.ts";
@@ -197,6 +197,30 @@ function WhoCard(props: CardProps) {
   </Card>;
 }
 
+function KioskCard(props: CardProps) {
+  const { settings, onReload } = props;
+  const ids = useId();
+  const [draft, setDraft] = useDraft("kiosk", settings, (value) => ({ kioskNotice: value.kioskNotice, gateMode: value.gateMode }));
+  const { busy, notice, save } = useCardSave("kiosk", props);
+  const options: { value: Settings["gateMode"]; label: string; tip?: string }[] = [
+    { value: "off", label: "Let them check out" },
+    { value: "warn", label: "Remind them", tip: warnTip },
+    { value: "block", label: "Don't let them check out", tip: blockTip },
+  ];
+  return <Card title="At the kiosk">
+    <span className="field-label-with-info"><label className="ch-choice"><input type="checkbox" role="switch" checked={draft.kioskNotice} disabled={busy} onChange={(event) => setDraft({ ...draft, kioskNotice: event.target.checked })} /><span>Show members their chore when they check in</span></label><InfoTip label="About the check-in notice">{noticeTip}</InfoTip></span>
+    <fieldset className="ch-radios">
+      <legend className="field-label-with-info"><strong>When a member checks out before their chore is Done</strong><InfoTip label="About checking out">{kioskTip}</InfoTip></legend>
+      {options.map((option) => <span className="field-label-with-info" key={option.value}>
+        <label className="ch-choice"><input type="radio" name={`${ids}gate`} value={option.value} checked={draft.gateMode === option.value} disabled={busy} onChange={() => setDraft({ ...draft, gateMode: option.value })} /><span>{option.label}</span></label>
+        {option.tip && <InfoTip label={`About ${option.label.toLowerCase()}`}>{option.tip}</InfoTip>}
+      </span>)}
+    </fieldset>
+    <CardNoticeView notice={notice} onReload={onReload} />
+    <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void save(draft, "Kiosk settings saved.")}>{busy ? "Saving..." : "Save"}</button></div>
+  </Card>;
+}
+
 function DiscordCard(props: CardProps) {
   const { settings, onReload, navigate } = props;
   const ids = useId();
@@ -272,6 +296,7 @@ export function ChoresSettings({ openSetup, navigate }: { openSetup: () => void;
       <ScheduleCard {...card} />
       <WhoCard {...card} />
       <DiscordCard {...card} />
+      <KioskCard {...card} />
     </>}
     <LoadState loading={loading && !status} error={error} label="the Notion connection" onRetry={() => void load()} />
     {status && <>

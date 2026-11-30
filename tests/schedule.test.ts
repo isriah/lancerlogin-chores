@@ -29,10 +29,12 @@ test("meeting mode has nothing due without a meeting, and holds times inside the
   assert.deepEqual(passTimes({ ...meeting, assignOffsetMinutes: 0, reassignOffsetMinutes: 30 }, [{ startsAt: "2026-12-01T04:50:00.000Z" }], zone), { assign: "23:50", reassign: "23:55" });
 });
 
-test("a version 1 backup restores on fixed times with the default offsets", () => {
-  assert.equal(backupVersion, 2);
+test("older backups restore on fixed times with the default offsets, the kiosk notice on and the gate off", () => {
+  assert.equal(backupVersion, 3);
   const tables = normalizeBackup({ chores_settings: [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30" }], chores_label_rules: [] }, 1);
-  assert.deepEqual(tables.chores_settings, [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30", schedule_mode: "fixed", assign_offset_minutes: -30, reassign_offset_minutes: 30 }]);
-  const current = { chores_settings: [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20 }] };
-  assert.deepEqual(normalizeBackup(structuredClone(current), 2), current, "a current backup is left alone");
+  assert.deepEqual(tables.chores_settings, [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30", schedule_mode: "fixed", assign_offset_minutes: -30, reassign_offset_minutes: 30, kiosk_notice: 1, gate_mode: "off" }]);
+  const v2 = normalizeBackup({ chores_settings: [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20 }] }, 2);
+  assert.deepEqual(v2.chores_settings, [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20, kiosk_notice: 1, gate_mode: "off" }], "a version 2 backup keeps its schedule");
+  const current = { chores_settings: [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20, kiosk_notice: 0, gate_mode: "block" }] };
+  assert.deepEqual(normalizeBackup(structuredClone(current), 3), current, "a current backup is left alone");
 });
