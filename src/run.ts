@@ -6,7 +6,7 @@ import { expectedMembersForDay, listActiveRosterWithLabels, meetingsOnLocalDate,
 import { readSettings, seasonStart, type Settings } from "./admin.ts";
 import { event, installationId, type Database, type Statement } from "./http.ts";
 import { assignedDays, type LedgerRow } from "./ledger.ts";
-import { planAssignment, planReplacement, replacementOptions, type Candidate, type LiveHolding, type Slot } from "./pick.ts";
+import { planAssignment, planReplacement, planReshuffle, replacementOptions, type Candidate, type LiveHolding, type Slot } from "./pick.ts";
 import { localDate, timeZone } from "./time.ts";
 
 export type Meeting = { readonly id: string; readonly title: string; readonly startsAt: string; readonly endsAt: string };
@@ -140,11 +140,11 @@ export async function assignPass(db: Database, day: Day, trigger: "schedule" | "
   return { ok: true };
 }
 
-type HoldingRow = { id: string; choreId: string; choreName: string; slot: number; memberId: string | null; memberName: string | null; status: LiveHolding["status"]; notionPageId: string | null };
+type HoldingRow = { id: string; choreId: string; choreName: string; slot: number; memberId: string | null; memberName: string | null; status: LiveHolding["status"]; notionPageId: string | null; done: number };
 
 /** Today's live holdings: one per slot. */
 export async function liveHoldings(db: Database, date: string, dryRun: boolean): Promise<HoldingRow[]> {
-  const rows = await db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_page_id AS notionPageId FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND status IN ('assigned','replacement','unfilled') ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot")
+  const rows = await db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_page_id AS notionPageId,done FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND status IN ('assigned','replacement','unfilled') ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot")
     .bind(installationId, date, dryRun ? 1 : 0).all<HoldingRow>();
   return rows.results ?? [];
 }
@@ -226,6 +226,62 @@ export async function replacementPass(db: Database, day: Day, trigger: "schedule
   try { await db.batch(statements); }
   catch (error) { if (await runExists(db, day.date, "reassign", dryRun)) return { ok: false, code: "already_run" }; throw error; }
   return { ok: true };
+}
+
+export type ReshuffleResult = { readonly ok: true; readonly changed: number; readonly unfilled: number; readonly kept: number }
+  | { readonly ok: false; readonly code: "not_assigned" | "attendance_unavailable" | "nothing_to_reshuffle" | "done_stale" | "stale" };
+
+/** Reshuffle refuses while the Done copy is older than this, so a chore just ticked Done isn't handed to someone else. */
+export const reshuffleDoneMs = 15 * 60_000;
+
+/**
+ * Reshuffle chores: every chore not Done today goes to a member checked in now, preferring members without a chore (see
+ * planReshuffle). Holders taken off are marked retired_by='reshuffle', so the job moves their Chore log rows to Notion's
+ * trash; new holders are Replacement rows the job writes. With a channel and the day's post sent, an updated list is
+ * queued for Discord, which pings everyone whose chore changed. One D1 batch: every holder comes off before anyone is put
+ * on, and a slot changed by someone else meanwhile is left as they made it. Today only: a week crew is not changed.
+ */
+export async function reshufflePass(db: Database, day: Day, actor: string, now: number): Promise<ReshuffleResult> {
+  const dryRun = day.settings.dryRun;
+  if (!await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "not_assigned" };
+  if (!day.meetings || !day.presenceKnown) return { ok: false, code: "attendance_unavailable" };
+  const [rows, days, doneSync] = await Promise.all([
+    liveHoldings(db, day.date, dryRun), daysAssigned(db, day),
+    db.prepare("SELECT finished_ms AS finishedMs FROM chores_sync WHERE installation_id=? AND stream='done'").bind(installationId).first<{ finishedMs: number | null }>(),
+  ]);
+  // Every Done row stays, with or without a member (one removed from the roster keeps the slot; it can't be moved).
+  const kept = new Set(rows.filter((row) => row.done === 1).map((row) => row.id));
+  if (rows.length === kept.size) return { ok: false, code: "nothing_to_reshuffle" };
+  if (rows.some((row) => row.notionPageId) && (doneSync?.finishedMs ?? 0) < now - reshuffleDoneMs) return { ok: false, code: "done_stale" };
+  const plan = planReshuffle({ holdings: holdings(rows), present: day.present, eligible: day.eligible, assignedDays: days, seed: crypto.randomUUID(), kept });
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  // An unfilled slot nobody is left for stays as it is.
+  const moving = plan.filter((item) => item.outcome !== "kept").map((item) => ({ item, row: byId.get(item.assignmentId)! }))
+    .filter(({ item, row }) => item.replacement || row.status !== "unfilled");
+  const off: Statement[] = moving.map(({ row }) => row.status === "unfilled"
+    ? db.prepare("DELETE FROM chores_assignments WHERE installation_id=? AND id=? AND status='unfilled'").bind(installationId, row.id)
+    // As retire(): an unclear create stays uncertain until the day's log is read, then its row is trashed too.
+    : db.prepare("UPDATE chores_assignments SET status='reassigned',retired_by='reshuffle',notion_state=CASE WHEN notion_page_id IS NOT NULL THEN 'pending' WHEN notion_state='uncertain' THEN 'uncertain' ELSE 'skipped' END,updated_ms=? WHERE installation_id=? AND id=? AND status=? AND done=0")
+      .bind(now, installationId, row.id, row.status));
+  const on: Statement[] = moving.flatMap(({ item, row }) => [
+    ...(item.replacement ? [insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, now })] : []),
+    // Nobody left, or the taker got a chore by hand meanwhile: the slot is unfilled. Does nothing when the slot is held.
+    insertUnfilledIfFree(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, now }),
+  ]);
+  const statements = [...off, ...on, event(db, "pass.reshuffle", now, { actor, detail: { date: day.date, planned: moving.length, kept: kept.size } })];
+  // The updated list, when the day's post is out or still to go out (the list waits for it), unless one is already waiting:
+  // that one reads the rows when it sends. A list being sent right now doesn't count, so these changes get their own.
+  if (posts(day.settings)) statements.push(db.prepare(`INSERT INTO chores_events(installation_id,id,kind,actor_user_id,run_date,detail_json,created_ms) SELECT ?,?,'list.discord_pending',?,?,?,? WHERE EXISTS (SELECT 1 FROM chores_runs WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND discord_state IN ('pending','uncertain','sent'))
+    AND EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND (created_ms=? AND status='replacement' OR retired_by='reshuffle' AND updated_ms=?))
+    AND NOT EXISTS (SELECT 1 FROM chores_events WHERE installation_id=? AND kind='list.discord_pending' AND run_date=?)`)
+    .bind(installationId, crypto.randomUUID(), actor, day.date, JSON.stringify({ date: day.date }), now, installationId, day.date, installationId, day.date, now, now, installationId, day.date));
+  if (!moving.length) return { ok: true, changed: 0, unfilled: 0, kept: kept.size };
+  try { await db.batch(statements); }
+  catch { return { ok: false, code: "stale" }; }
+  // What the batch did, not what was planned: a slot can fall back to unfilled when someone else got there first.
+  const made = await db.prepare("SELECT SUM(status='replacement') AS filled,SUM(status='unfilled') AS unfilled FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND created_ms=?")
+    .bind(installationId, day.date, dryRun ? 1 : 0, now).first<{ filled: number | null; unfilled: number | null }>();
+  return { ok: true, changed: made?.filled ?? 0, unfilled: made?.unfilled ?? 0, kept: kept.size };
 }
 
 export type SlotOptions = { readonly row: HoldingRow; readonly options: { memberId: string; name: string; days: number }[] };

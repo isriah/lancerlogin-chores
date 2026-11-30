@@ -28,7 +28,7 @@ const today = (overrides: Partial<Today> = {}): Today => ({
   counts: { slots: 15, filled: 0, unfilled: 0, expected: 18, checkedIn: 9, done: 0, doneOf: 0 },
   chores: [{ id: "c1", name: "Classroom", area: "Classroom", peopleNeeded: 2, url: null }, { id: "c2", name: "Tool wall", area: null, peopleNeeded: 1, url: null }],
   assignments: [], unmatched: [], crewLabel: "Week crew, Nov 30 to Dec 6", channel: { id: "ch1", name: "chores" }, preview: null,
-  notionProblem: null, canRunAssign: true, canRunReassign: false, listPost: null, listPreview: null, canPostList: false, ...overrides,
+  notionProblem: null, canRunAssign: true, canRunReassign: false, listPost: null, listPreview: null, canPostList: false, canReshuffle: false, reshuffle: { notDone: 0, done: 0, free: 0 }, ...overrides,
 });
 
 test("times read as the installation's clock: HH:MM settings, timestamps and meeting ranges", () => {
@@ -183,12 +183,12 @@ test("Post updated list: the Discord line, the dialog's words and its message", 
       { choreName: "Tool wall", url: null, people: [], unfilled: 1 },
     ] },
   });
-  assert.deepEqual(listIntro(listed), { where: "Replies to today's post in #chores with today's chores as they stand now.", pings: "Pings only members not mentioned before: Test Student C." });
+  assert.deepEqual(listIntro(listed), { where: "Replies to today's post in #chores with today's chores as they stand now.", pings: "Pings only members whose chore hasn't been posted yet: Test Student C." });
   const block = listBlock(listed)!;
   assert.equal(block.heading, "Chores – Mon Nov 30 (updated)");
   assert.deepEqual(block.lines[0]!.filter((segment) => segment.kind === "mention"), [{ kind: "mention", text: "@Test Student C" }]);
   assert.equal(listIntro(today({ listPreview: { title: "x", lines: [{ choreName: "Classroom", url: null, people: [{ name: "Test Student A", mention: false }], unfilled: 0 }] } })).pings,
-    "Pings no one: everyone listed was already mentioned today or has no Discord account linked.");
+    "Pings no one: every chore listed was already posted today, or its holder has no Discord account linked.");
   assert.equal(discordLine(today({ assign: pass(), listPost: { state: "sent", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; updated list posted at 3:31 PM");
   assert.equal(discordLine(today({ assign: pass(), listPost: { state: "pending", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; posting the updated list");
   assert.equal(discordLine(today({ assign: pass(), listPost: { state: "failed", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; the updated list failed");

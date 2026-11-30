@@ -60,10 +60,15 @@ export type Today = {
   readonly canRunReassign: boolean;
   /** The day's latest updated list, if one was asked for. */
   readonly listPost: { readonly state: "pending" | "sent" | "uncertain" | "failed" | "skipped"; readonly atMs: number } | null;
-  /** What Post updated list would send now: mention is true only for members no post of the day pinged yet. */
+  /** What Post updated list would send now: mention is true only for holders whose chore no post of the day announced yet. */
   readonly listPreview: { readonly title: string; readonly lines: Preview["lines"] } | null;
   readonly canPostList: boolean;
+  readonly canReshuffle: boolean;
+  /** For Reshuffle chores: chores not Done (they move), chores Done (they stay) and checked-in members without a chore. */
+  readonly reshuffle: { readonly notDone: number; readonly done: number; readonly free: number };
 };
+/** The reply to Reshuffle chores. */
+export type Reshuffled = Today & { readonly reshuffled: { readonly changed: number; readonly unfilled: number; readonly kept: number } };
 export type ReassignOption = { readonly memberId: string; readonly name: string; readonly days: number };
 export type ReassignOptions = {
   readonly assignmentId: string; readonly choreName: string; readonly holder: string | null; readonly expectedMemberId: string | null;
@@ -382,8 +387,27 @@ export function listIntro(today: Today): { where: string; pings: string } {
   const names = (today.listPreview?.lines ?? []).flatMap((line) => line.people.filter((person) => person.mention).map((person) => person.name));
   return {
     where: `Replies to today's post in ${channelText(today.channel)} with today's chores as they stand now.`,
-    pings: names.length ? `Pings only members not mentioned before: ${names.join(", ")}.` : "Pings no one: everyone listed was already mentioned today or has no Discord account linked.",
+    pings: names.length ? `Pings only members whose chore hasn't been posted yet: ${names.join(", ")}.` : "Pings no one: every chore listed was already posted today, or its holder has no Discord account linked.",
   };
+}
+
+/** Reshuffle chores: what moves, who is picked first, and what happens in Notion and Discord. */
+export function reshuffleText(today: Today): { picks: string; effects: string } {
+  const { notDone, done, free } = today.reshuffle;
+  const kept = done ? ` ${plural(done, "chore")} already Done ${done === 1 ? "keeps its" : "keep their"} holder.` : "";
+  return {
+    picks: `Gives the ${plural(notDone, "chore")} not yet Done to members checked in now, picking the ${plural(free, "checked-in member")} without a chore first.${kept}`,
+    effects: today.channel
+      ? `Old Chore log rows go to Notion's trash and new ones are written. Discord gets the updated list as a reply to today's post, pinging everyone whose chore changed. Today only: a week crew isn't changed.`
+      : "Old Chore log rows go to Notion's trash and new ones are written. Nothing is posted: no Discord channel is chosen. Today only: a week crew isn't changed.",
+  };
+}
+
+/** The notice after a reshuffle. */
+export function reshuffledText(result: Reshuffled["reshuffled"]): string {
+  if (!result.changed) return "Nothing changed: everyone drew the chore they already had.";
+  const unfilled = result.unfilled ? ` ${plural(result.unfilled, "chore")} ${result.unfilled === 1 ? "is" : "are"} unfilled: not enough members are checked in.` : "";
+  return `Reshuffled ${plural(result.changed, "chore")}.${unfilled}`;
 }
 
 /** The line above the message: where it went, or would go. */

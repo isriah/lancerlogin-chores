@@ -564,3 +564,99 @@ test("Post updated list waits for the post: refused before it is sent, and witho
   h.test.run("UPDATE chores_settings SET discord_channel_id=NULL");
   assert.equal((await h.admin("POST", "/today/post-list", { date: today })).body.code, "no_channel");
 }));
+
+test("Reshuffle chores: chores not Done move to checked-in members, old log rows are trashed, Discord gets the updated list", () => day(async (h, notion, today) => {
+  await h.drain();
+  const before = live(h, today).filter((row) => row.status === "assigned");
+  assert.equal(before.length, 4);
+  const doneRow = before[0]!;
+  h.test.run("UPDATE chores_assignments SET done=1 WHERE id=?", doneRow.id);
+  attendance.present[today]!.push({ memberId: "m-f", meetingId: "meeting-1", firstCheckInAt: `${today}T20:00:00.000Z`, checkedOut: false });
+  const free = members.map((member) => member.id).filter((id) => !before.some((row) => row.memberId === id));
+  const page = (await h.admin("GET", "/today", undefined, "operator")).body;
+  assert.equal(page.canReshuffle, true);
+  assert.deepEqual(page.reshuffle, { notDone: 3, done: 1, free: 2 });
+
+  h.settings({ enabled: false });
+  assert.equal((await h.admin("POST", "/today/reshuffle", { date: today }, "operator")).body.code, "chores_off");
+  h.settings({ enabled: true });
+  // A stale Done copy refuses: a chore just ticked Done must not be handed to someone else.
+  h.test.run("UPDATE chores_sync SET finished_ms=0 WHERE stream='done'");
+  assert.equal((await h.admin("POST", "/today/reshuffle", { date: today }, "operator")).body.code, "done_stale");
+  h.test.run("UPDATE chores_sync SET finished_ms=? WHERE stream='done'", Date.now());
+  // One holder ticks Done in Notion after the last copy: their row is reshuffled here, but the page stays, Done.
+  const late = before.find((row) => row.id !== doneRow.id)!;
+  notion.pages.get(late.notionPageId!).properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  const result = await h.admin("POST", "/today/reshuffle", { date: today }, "operator");
+  assert.equal(result.status, 200, result.text);
+  const { changed, unfilled, kept } = result.body.reshuffled;
+  assert.equal(kept, 1);
+  assert.ok(changed >= 2, `the two members without a chore take one each (changed ${changed})`);
+  assert.equal(changed, h.test.rows("SELECT 1 FROM chores_assignments WHERE status='replacement'").length, "the count is what the batch made");
+  assert.equal(unfilled, 0);
+
+  const rows = live(h, today);
+  assert.equal(rows.find((row) => row.id === doneRow.id)!.status, "assigned", "the Done chore keeps its holder");
+  const retired = h.test.rows<{ id: string; notionPageId: string; retiredBy: string }>("SELECT id,notion_page_id AS notionPageId,retired_by AS retiredBy FROM chores_assignments WHERE status='reassigned'");
+  assert.equal(retired.length, changed);
+  assert.ok(retired.every((row) => row.retiredBy === "reshuffle"));
+  const holders = rows.filter((row) => row.status === "assigned" || row.status === "replacement");
+  assert.equal(holders.length, 4);
+  assert.equal(new Set(holders.map((row) => row.memberId)).size, 4, "nobody has two chores");
+  assert.ok(free.every((id) => holders.some((row) => row.memberId === id)), "members without a chore went first");
+
+  await h.drain();
+  const lateRetired = retired.some((row) => row.id === late.id);
+  assert.ok(retired.filter((row) => row.id !== late.id).every((row) => notion.pages.get(row.notionPageId).in_trash === true), "old Chore log rows are in Notion's trash");
+  if (lateRetired) {
+    assert.notEqual(notion.pages.get(late.notionPageId!).in_trash, true, "a page ticked Done is kept");
+    assert.equal(h.test.rows<{ done: number }>("SELECT done FROM chores_assignments WHERE id=?", late.id)[0]!.done, 1);
+  }
+  assert.equal(logRows(notion).length, 4 + (lateRetired ? 1 : 0), "the log shows today's holders, and the Done page kept");
+  assert.ok(live(h, today).every((row) => row.status === "reassigned" || row.notionState === "created"));
+  // One updated list, a reply to the post, pinging exactly the holders whose chore changed.
+  assert.equal(h.discord.state.sent.length, 2);
+  const list = h.discord.state.sent[1]!.body;
+  assert.match(list.content, /\(updated\)/);
+  assert.equal(list.message_reference.message_id, h.discord.state.sent[0]!.id);
+  const moved = live(h, today).filter((row) => row.status === "replacement").map((row) => members.find((member) => member.id === row.memberId)!.discordUserId).filter(Boolean).sort();
+  assert.deepEqual([...list.allowed_mentions.users].sort(), moved);
+  // Reshuffled-away holdings don't count as chore days.
+  const { daysAssigned } = await import("../src/run.ts");
+  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const counted = await daysAssigned(h.db as any, { date: tomorrow, seasonStart: null });
+  assert.equal([...counted.values()].reduce((sum, value) => sum + value, 0), 4);
+
+  h.test.run("UPDATE chores_assignments SET done=1 WHERE status IN ('assigned','replacement')");
+  assert.equal((await h.admin("POST", "/today/reshuffle", { date: today }, "operator")).body.code, "nothing_to_reshuffle");
+}));
+
+test("review fixes: a reshuffle before the post still announces the new holders; a Done row with no member stays; a stuck list send expires", () => day(async (h, _notion, today) => {
+  // Discord away: the post waits. Notion writes and the Done copy still run.
+  h.discord.state.ready = false;
+  await h.drain();
+  assert.equal(h.test.rows<{ state: string }>("SELECT discord_state AS state FROM chores_runs WHERE pass='assign'")[0]!.state, "pending");
+  attendance.present[today]!.push({ memberId: "m-f", meetingId: "meeting-1", firstCheckInAt: `${today}T20:00:00.000Z`, checkedOut: false });
+  // A Done chore whose member left the roster: it stays put.
+  const orphan = live(h, today).find((row) => row.status === "assigned")!;
+  h.test.run("UPDATE chores_assignments SET done=1,member_id=NULL WHERE id=?", orphan.id);
+  const result = await h.admin("POST", "/today/reshuffle", { date: today }, "operator");
+  assert.equal(result.status, 200, result.text);
+  assert.equal(result.body.reshuffled.kept, 1);
+  assert.equal(h.test.rows<{ status: string }>("SELECT status FROM chores_assignments WHERE id=?", orphan.id)[0]!.status, "assigned");
+  assert.equal(h.test.rows("SELECT 1 FROM chores_events WHERE kind='list.discord_pending'").length, 1, "the list is queued behind the post");
+  h.discord.state.ready = true;
+  await h.drain();
+  assert.equal(h.discord.state.sent.length, 2, "the post, then the updated list");
+  assert.match(h.discord.state.sent[1]!.body.content, /\(updated\)/);
+  assert.equal(h.discord.state.sent[1]!.body.message_reference.message_id, h.discord.state.sent[0]!.id);
+
+  // A list claimed and never finished stops blocking after 10 minutes, and is never resent.
+  const { step } = await import("../src/job.ts");
+  h.test.run("INSERT INTO chores_events(installation_id,id,kind,run_date,detail_json,created_ms) VALUES ('primary',?,'list.discord_sending',?,?,?)", crypto.randomUUID(), today, JSON.stringify({ date: today, sentMs: Date.now() - 11 * 60_000 }), Date.now());
+  assert.equal((await h.admin("GET", "/today")).body.canPostList, false);
+  await step(h.db as any, h.services() as any, Date.now());
+  assert.equal(h.test.rows("SELECT 1 FROM chores_events WHERE kind='list.discord_sending'").length, 0);
+  assert.equal((await h.admin("GET", "/today")).body.canPostList, true);
+  assert.equal(h.discord.state.sent.length, 2);
+}));

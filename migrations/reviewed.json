@@ -22,5 +22,9 @@
   {
     "name": "0006_retire_dry_run.sql",
     "sha256": "706124b8938076be2f8e6d72611e1efb3441f7b65635ec7429ade785269b56e8"
+  },
+  {
+    "name": "0007_reshuffle_marker.sql",
+    "sha256": "1209b16ca5dc43325bd17877616ede02ba6c56dc92efe067ca59640f9fed9f58"
   }
 ]

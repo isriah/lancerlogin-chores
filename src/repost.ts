@@ -1,6 +1,7 @@
 // "Post updated list": a reply to the day's Discord post with today's chores as they stand now, after replacements and hand
-// reassignments. An Operator asks for it on Today's chores; the job sends it. Only members no earlier post or reply of the
-// day mentioned are pinged, so nobody is pinged twice for the same day. Kept as chores_events rows (kind list.discord_*),
+// reassignments. An Operator asks for it on Today's chores, and a reshuffle queues one; the job sends it. A holder is
+// pinged only when no earlier post or reply of the day announced their current chore, so nobody is pinged twice for the
+// same chore, and someone moved to a different chore is pinged for it. Kept as chores_events rows (kind list.discord_*),
 // like a hand reassignment's reply, so it needs no new table.
 import { installationId, type Database } from "./http.ts";
 
@@ -10,7 +11,7 @@ export const listSending = "list.discord_sending";
 export const listInFlight = [listPending, listSending] as const;
 
 export type ListRun = { readonly pass: string; readonly createdMs: number; readonly discordState: string };
-export type ListRow = { readonly memberId: string | null; readonly createdMs: number; readonly status: string };
+export type ListRow = { readonly id: string; readonly choreId: string; readonly slot: number; readonly memberId: string | null; readonly createdMs: number; readonly status: string };
 export type ListEvent = { readonly kind: string; readonly detail: string | null; readonly createdMs: number };
 
 /** The day's Discord events that may have mentioned someone, and every updated list: hand-reassignment replies and lists. */
@@ -19,25 +20,29 @@ export function mentionEvents(db: Database, date: string) {
     .bind(installationId, date).all<ListEvent>();
 }
 
-const parse = (detail: string | null) => { try { return JSON.parse(detail ?? "{}") as { to?: string; sentMs?: number }; } catch { return {}; } };
+const parse = (detail: string | null) => { try { return JSON.parse(detail ?? "{}") as { to?: string; chore?: string; slot?: number; sentMs?: number; coveredMs?: number }; } catch { return {}; } };
 
 /**
- * Who the day's posts have already mentioned. A post Discord did not confirm counts as sent, so a member is never pinged
- * twice. The assignment post mentioned the rows it made, the replacement reply the replacements it made, a hand
- * reassignment's reply its new holder, and an updated list everyone holding a row made before it was sent.
+ * Which of the day's assignment rows a post has already announced, by row ID. A post Discord did not confirm counts as
+ * sent, so nobody is pinged twice. The assignment post announced the rows it made, the replacement reply the rows it
+ * made, a hand reassignment's reply its new holder's row, and an updated list every row it read (made up to its newest row).
  */
-export function mentionedBefore(runs: readonly ListRun[], rows: readonly ListRow[], events: readonly ListEvent[]): Set<string> {
+export function announcedRows(runs: readonly ListRun[], rows: readonly ListRow[], events: readonly ListEvent[]): Set<string> {
   const out = new Set<string>();
   const posted = (state: string) => state === "sent" || state === "uncertain";
   for (const run of runs) {
     if (!posted(run.discordState)) continue;
-    for (const row of rows) if (row.memberId && row.createdMs === run.createdMs && (run.pass === "assign" || row.status === "replacement" || row.status === "reassigned")) out.add(row.memberId);
+    for (const row of rows) if (row.memberId && row.createdMs === run.createdMs) out.add(row.id);
   }
   for (const event of events) {
     const detail = parse(event.detail);
-    if (event.kind.startsWith("reassign.slot.") && detail.to) out.add(detail.to);
-    if ((event.kind === "list.discord_sent" || event.kind === "list.discord_uncertain") && typeof detail.sentMs === "number") {
-      for (const row of rows) if (row.memberId && row.createdMs <= detail.sentMs) out.add(row.memberId);
+    if (event.kind.startsWith("reassign.slot.") && detail.to) {
+      for (const row of rows) if (row.memberId === detail.to && row.choreId === detail.chore && row.slot === detail.slot && row.status !== "assigned") out.add(row.id);
+    }
+    // The rows the list read, by the newest one's time; an older list without it, by when it was claimed.
+    const covered = detail.coveredMs ?? detail.sentMs;
+    if ((event.kind === "list.discord_sent" || event.kind === "list.discord_uncertain") && typeof covered === "number") {
+      for (const row of rows) if (row.memberId && row.createdMs <= covered) out.add(row.id);
     }
   }
   return out;

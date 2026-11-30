@@ -71,7 +71,8 @@ The roster includes minors. Chores sends Notion only chore, date, person and sta
 - **Only required meetings get chores.** A day without one is skipped.
 - **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's log.
 - **Members without a Notion match are still assigned**, with Person left empty; Today's chores lists them.
-- **Post updated list** on Today's chores replies to the day's post with the chores as they stand after replacements and reassignments. It pings only members no earlier post or reply mentioned that day.
+- **Post updated list** on Today's chores replies to the day's post with the chores as they stand after replacements and reassignments. It pings only members whose chore no earlier post or reply announced that day.
+- **Reshuffle chores** on Today's chores gives every chore not yet Done to members checked in now, members without a chore first. The old Chore log rows go to Notion's trash, new rows are written, and Discord gets the updated list. Today only: a week crew isn't changed.
 
 ## Development
 

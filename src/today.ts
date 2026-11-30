@@ -5,8 +5,8 @@ import { readSettings } from "./admin.ts";
 import { type AdminRouteContext, readConnection, refusalProblem } from "./connection.ts";
 import { channelInfo, postTitle, updatedTitle } from "./discord.ts";
 import { installationId, json, object, refuse, type Database } from "./http.ts";
-import { latestList, listInFlight, listPending, mentionedBefore, mentionEvents } from "./repost.ts";
-import { assignPass, loadDay, periodKey, reassignSlot, replacementPass, slotOptions, type Day, type PassResult } from "./run.ts";
+import { announcedRows, latestList, listInFlight, listPending, mentionEvents } from "./repost.ts";
+import { assignPass, loadDay, periodKey, reassignSlot, replacementPass, reshufflePass, slotOptions, type Day, type PassResult } from "./run.ts";
 import { passTimes } from "./schedule.ts";
 
 type RunRow = { pass: "assign" | "reassign"; status: string; trigger: string; createdMs: number; skipReason: string | null; shortfall: number; discordState: string; discordMessageId: string | null; updatedMs: number };
@@ -69,7 +69,7 @@ const passView = (run: RunRow | undefined, rows: readonly AssignmentRow[]) => {
   const deliverable = created.filter((row) => row.notionState !== "skipped");
   return {
     status: run.status, trigger: run.trigger, ranAtMs: run.createdMs, skipReason: run.skipReason,
-    ...(run.pass === "reassign" ? { replaced: created.filter((row) => row.status === "replacement").length, unfilled: run.shortfall } : {}),
+    ...(run.pass === "reassign" ? { replaced: created.filter((row) => row.status === "replacement" && row.createdMs === run.createdMs).length, unfilled: run.shortfall } : {}),
     notion: {
       written: deliverable.filter((row) => row.notionState === "created").length, total: deliverable.length,
       failed: deliverable.filter((row) => row.notionState === "failed").length, uncertain: deliverable.filter((row) => row.notionState === "uncertain").length,
@@ -148,8 +148,9 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     if (row.memberId || row.memberName) line.people.push(person(row.memberId, row.memberName)); else line.unfilled++;
     byChore.set(row.choreId, line);
   }
-  const replacements = assignments.filter((row) => row.status === "replacement");
-  const unfilledAfter = reassign ? live.filter((row) => row.status === "unfilled" && replaced.has(`${row.choreId}:${row.slot}`)) : [];
+  // The reply names what the replacement pass made, not later hand moves or a reshuffle.
+  const replacements = reassign ? assignments.filter((row) => row.status === "replacement" && row.createdMs === reassign.createdMs) : [];
+  const unfilledAfter = reassign ? live.filter((row) => row.status === "unfilled" && row.createdMs === reassign.createdMs && replaced.has(`${row.choreId}:${row.slot}`)) : [];
   const unfilledCounts = new Map<string, number>(); for (const row of unfilledAfter) unfilledCounts.set(row.choreName, (unfilledCounts.get(row.choreName) ?? 0) + 1);
   const preview = assign && assign.status !== "skipped" ? {
     title: postTitle(day.date), lines: [...byChore.values()], sentAtMs: assign.discordState === "sent" ? assign.updatedMs : null,
@@ -160,13 +161,13 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     } : null,
   } : null;
 
-  // Post updated list: today's chores as they stand, as a reply to the post. Mentions only members no post pinged yet.
+  // Post updated list: today's chores as they stand, as a reply to the post. Mentions only holders no post announced yet.
   const listPost = latestList(events.results ?? []);
-  const pinged = mentionedBefore(runRows, assignments, events.results ?? []);
+  const announced = announcedRows(runRows, assignments, events.results ?? []);
   const listLines = new Map<string, { choreName: string; url: string | null; people: { name: string; mention: boolean }[]; unfilled: number }>();
   for (const row of live) {
     const line = listLines.get(row.choreId) ?? { choreName: row.choreName, url: urls.get(row.choreId) ?? null, people: [], unfilled: 0 };
-    if (row.memberId || row.memberName) { const who = person(row.memberId, row.memberName); line.people.push({ name: who.name, mention: who.mention && !pinged.has(row.memberId ?? "") }); } else line.unfilled++;
+    if (row.memberId || row.memberName) { const who = person(row.memberId, row.memberName); line.people.push({ name: who.name, mention: who.mention && !announced.has(row.id) }); } else line.unfilled++;
     listLines.set(row.choreId, line);
   }
   const posted = Boolean(day.settings.discordChannelId && assign?.discordState === "sent" && assign.discordMessageId);
@@ -196,6 +197,10 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     canRunAssign: Boolean(meeting) && !assign,
     canRunReassign: assignedRun && !reassign,
     listPost, listPreview,
+    // Reshuffle chores: once chores are assigned, while Attendance can say who is checked in, when a chore isn't Done.
+    canReshuffle: day.settings.enabled && assignedRun && Boolean(meeting) && day.presenceKnown && live.some((row) => row.done !== 1),
+    reshuffle: { notDone: live.filter((row) => row.done !== 1).length, done: live.filter((row) => row.done === 1).length,
+      free: day.eligible.filter((member) => day.present.has(member.memberId) && !live.some((row) => row.memberId === member.memberId)).length },
     canPostList: day.settings.enabled && Boolean(listPreview) && listPost?.state !== "pending",
   };
 }
@@ -227,7 +232,7 @@ export async function todayRoute(context: AdminRouteContext, path: string): Prom
   if (method !== "POST") return undefined;
   const input = object(await context.json(2048));
   // While Chores is off nothing is picked or moved by hand: a run saved now would be delivered once it's turned on.
-  if (path === "/today/assign" || path === "/today/reassign" || path === "/today/reassign-slot" || path === "/today/post-list") {
+  if (path === "/today/assign" || path === "/today/reassign" || path === "/today/reassign-slot" || path === "/today/post-list" || path === "/today/reshuffle") {
     if (!(await readSettings(db, now)).enabled) return refuse(409, "chores_off", "Chores is off. An Admin can turn it on in Settings > Chores.");
   }
   if (path === "/today/assign" || path === "/today/reassign") {
@@ -254,6 +259,19 @@ export async function todayRoute(context: AdminRouteContext, path: string): Prom
     await db.prepare("INSERT OR IGNORE INTO chores_gate_events(installation_id,id,run_date,member_id,assignment_id,kind,actor_user_id,created_ms) VALUES (?,?,?,?,?,'released',?,?)")
       .bind(installationId, crypto.randomUUID(), day.date, input.memberId, holding.id, userId, now).run();
     return json(await todayView(context, db, now, day));
+  }
+  if (path === "/today/reshuffle") {
+    const day = await loadDay(db, now);
+    if (input.date !== day.date) return refuse(409, "stale", "The day changed since the page loaded. Reload to see today's chores.");
+    const result = await reshufflePass(db, day, userId, now);
+    if (!result.ok) return ({
+      not_assigned: refuse(409, "not_assigned", "Chores haven't been assigned today yet."),
+      attendance_unavailable: refuse(409, "attendance_unavailable", "Attendance is unavailable, so Chores can't see who is checked in."),
+      nothing_to_reshuffle: refuse(409, "nothing_to_reshuffle", "Every chore today is already Done, so there's nothing to reshuffle."),
+      done_stale: refuse(409, "done_stale", "Chores hasn't copied Done from Notion in the last 15 minutes, so it can't tell which chores are finished. Try again in a few minutes."),
+      stale: refuse(409, "stale", "Someone else changed today's chores meanwhile. Reload and try again."),
+    })[result.code];
+    return json({ ...await todayView(context, db, now, await loadDay(db, now, day.date)), reshuffled: { changed: result.changed, unfilled: result.unfilled, kept: result.kept } });
   }
   if (path === "/today/post-list") {
     const day = await loadDay(db, now);
