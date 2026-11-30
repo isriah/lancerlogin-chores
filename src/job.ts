@@ -216,6 +216,9 @@ async function discordStep(db: Database, services: JobServices, settings: Settin
  * Claimed before sending, with the time, so a send Discord doesn't confirm still counts as having pinged; never resent.
  */
 async function listStep(db: Database, services: JobServices, settings: Settings, now: number): Promise<Unit> {
+  // A send claimed and never finished (the Worker stopped) is unclear after a while: never resent, and it stops blocking.
+  const stuck = await db.prepare("UPDATE chores_events SET kind='list.discord_uncertain' WHERE installation_id=? AND kind=? AND COALESCE(json_extract(detail_json,'$.sentMs'),0)<?").bind(installationId, listSending, now - 10 * minute).run();
+  if (stuck.meta?.changes) return "worked";
   const list = await db.prepare(`SELECT id,run_date AS date FROM chores_events e WHERE installation_id=? AND kind=? AND COALESCE(json_extract(detail_json,'$.notBefore'),0)<=?
     AND NOT EXISTS (SELECT 1 FROM chores_runs r WHERE r.installation_id=e.installation_id AND r.run_date=e.run_date AND r.dry_run=0 AND r.discord_state='pending')
     AND NOT EXISTS (SELECT 1 FROM chores_events s WHERE s.installation_id=e.installation_id AND s.kind IN ('reassign.slot.discord_pending','reassign.slot.discord_sending') AND json_extract(s.detail_json,'$.date')=e.run_date)
@@ -225,13 +228,18 @@ async function listStep(db: Database, services: JobServices, settings: Settings,
   if (!await services.discord.ready()) return "idle";
   const claimed = await db.prepare("UPDATE chores_events SET kind=?,detail_json=json_set(COALESCE(detail_json,'{}'),'$.sentMs',?) WHERE installation_id=? AND id=? AND kind=?").bind(listSending, now, installationId, list.id, listPending).run();
   if (claimed.meta?.changes !== 1) return "idle";
-  const [runs, rows, events, catalog, discordIds] = await Promise.all([
+  // Reading fails before anything is sent: put the list back to wait for the next run.
+  const reads = Promise.all([
     db.prepare("SELECT pass,created_ms AS createdMs,discord_state AS discordState,discord_message_id AS messageId FROM chores_runs WHERE installation_id=? AND run_date=? AND dry_run=0").bind(installationId, list.date).all<ListRun & { messageId: string | null }>(),
     db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot").bind(installationId, list.date).all<ListRow & { choreName: string; memberName: string | null }>(),
     mentionEvents(db, list.date),
     db.prepare("SELECT page_id AS id,page_url AS url FROM chores_catalog WHERE installation_id=?").bind(installationId).all<{ id: string; url: string | null }>(),
     people(db, list.date),
   ]);
+  let read: Awaited<typeof reads>;
+  try { read = await reads; }
+  catch (error) { await db.prepare("UPDATE chores_events SET kind=?,detail_json=json_remove(detail_json,'$.sentMs') WHERE installation_id=? AND id=? AND kind=?").bind(listPending, installationId, list.id, listSending).run(); throw error; }
+  const [runs, rows, events, catalog, discordIds] = read;
   const all = rows.results ?? [];
   const live = all.filter((row) => row.status !== "reassigned");
   const assign = (runs.results ?? []).find((run) => run.pass === "assign");
@@ -361,10 +369,17 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
   }
   if (work) {
     if (work.status === "reassigned") {
-      // A reshuffle takes the row out of the log (Notion's trash keeps it for 30 days); otherwise it says Reassigned.
+      // A reshuffle takes the row out of the log (Notion's trash keeps it for 30 days); otherwise it says Reassigned. A
+      // reshuffled row ticked Done since the last copy is left in the log, Done, and kept as Done here.
       try {
-        if (work.notionPageId && work.retiredBy === "reshuffle") await client.trashLogPage(work.notionPageId);
-        else if (work.notionPageId) await client.updateLogRow(schema, work.notionPageId, { [schema.log.properties.status.id]: statusValue(schema, "Reassigned (not checked in)") });
+        if (work.notionPageId && work.retiredBy === "reshuffle") {
+          const page = await client.logPage(work.notionPageId);
+          if (pageProperty(page, schema.log.properties.done)?.checkbox === true) {
+            await db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=?,notion_state='created',last_error=NULL,updated_ms=? WHERE installation_id=? AND id=? AND status='reassigned'").bind(now, now, installationId, work.id).run();
+            return "worked";
+          }
+          await client.trashLogPage(work.notionPageId);
+        } else if (work.notionPageId) await client.updateLogRow(schema, work.notionPageId, { [schema.log.properties.status.id]: statusValue(schema, "Reassigned (not checked in)") });
       }
       catch (error) { await notionError(db, connection, error, now, { id: work.id, create: false }); return "idle"; }
       await db.prepare("UPDATE chores_assignments SET notion_state='created',last_error=NULL,updated_ms=? WHERE installation_id=? AND id=? AND status='reassigned'").bind(now, installationId, work.id).run();

@@ -69,7 +69,7 @@ const passView = (run: RunRow | undefined, rows: readonly AssignmentRow[]) => {
   const deliverable = created.filter((row) => row.notionState !== "skipped");
   return {
     status: run.status, trigger: run.trigger, ranAtMs: run.createdMs, skipReason: run.skipReason,
-    ...(run.pass === "reassign" ? { replaced: created.filter((row) => row.status === "replacement").length, unfilled: run.shortfall } : {}),
+    ...(run.pass === "reassign" ? { replaced: created.filter((row) => row.status === "replacement" && row.createdMs === run.createdMs).length, unfilled: run.shortfall } : {}),
     notion: {
       written: deliverable.filter((row) => row.notionState === "created").length, total: deliverable.length,
       failed: deliverable.filter((row) => row.notionState === "failed").length, uncertain: deliverable.filter((row) => row.notionState === "uncertain").length,
@@ -148,7 +148,8 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     if (row.memberId || row.memberName) line.people.push(person(row.memberId, row.memberName)); else line.unfilled++;
     byChore.set(row.choreId, line);
   }
-  const replacements = assignments.filter((row) => row.status === "replacement");
+  // The reply names what the replacement pass made, not later hand moves or a reshuffle.
+  const replacements = reassign ? assignments.filter((row) => row.status === "replacement" && row.createdMs === reassign.createdMs) : [];
   const unfilledAfter = reassign ? live.filter((row) => row.status === "unfilled" && replaced.has(`${row.choreId}:${row.slot}`)) : [];
   const unfilledCounts = new Map<string, number>(); for (const row of unfilledAfter) unfilledCounts.set(row.choreName, (unfilledCounts.get(row.choreName) ?? 0) + 1);
   const preview = assign && assign.status !== "skipped" ? {
@@ -197,8 +198,8 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     canRunReassign: assignedRun && !reassign,
     listPost, listPreview,
     // Reshuffle chores: once chores are assigned, while Attendance can say who is checked in, when a chore isn't Done.
-    canReshuffle: day.settings.enabled && assignedRun && Boolean(meeting) && day.presenceKnown && live.some((row) => row.done !== 1 || !row.memberId),
-    reshuffle: { notDone: live.filter((row) => row.done !== 1 || !row.memberId).length, done: live.filter((row) => row.done === 1 && row.memberId).length,
+    canReshuffle: day.settings.enabled && assignedRun && Boolean(meeting) && day.presenceKnown && live.some((row) => row.done !== 1),
+    reshuffle: { notDone: live.filter((row) => row.done !== 1).length, done: live.filter((row) => row.done === 1).length,
       free: day.eligible.filter((member) => day.present.has(member.memberId) && !live.some((row) => row.memberId === member.memberId)).length },
     canPostList: day.settings.enabled && Boolean(listPreview) && listPost?.state !== "pending",
   };
@@ -267,6 +268,7 @@ export async function todayRoute(context: AdminRouteContext, path: string): Prom
       not_assigned: refuse(409, "not_assigned", "Chores haven't been assigned today yet."),
       attendance_unavailable: refuse(409, "attendance_unavailable", "Attendance is unavailable, so Chores can't see who is checked in."),
       nothing_to_reshuffle: refuse(409, "nothing_to_reshuffle", "Every chore today is already Done, so there's nothing to reshuffle."),
+      done_stale: refuse(409, "done_stale", "Chores hasn't copied Done from Notion in the last 15 minutes, so it can't tell which chores are finished. Try again in a few minutes."),
       stale: refuse(409, "stale", "Someone else changed today's chores meanwhile. Reload and try again."),
     })[result.code];
     return json({ ...await todayView(context, db, now, await loadDay(db, now, day.date)), reshuffled: { changed: result.changed, unfilled: result.unfilled, kept: result.kept } });
