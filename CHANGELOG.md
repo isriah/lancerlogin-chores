@@ -4,6 +4,18 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.3.1] - 2026-11-30
+
+Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.3.1.md). No migration; backup version 5.
+
+### Fixed
+
+- Preview chores shows its note about team tags only when a tag is shown.
+
+### Removed
+
+- Leftover dry-run wording on Today's chores.
+
 ## [1.3.0] - 2026-11-30
 
 Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.3.0.md). Migration 0005 adds the pairing switch; migration 0006 retires dry-run and switches off any installation that was on in dry-run; backup version 5.
