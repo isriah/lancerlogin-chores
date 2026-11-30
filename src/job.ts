@@ -347,7 +347,7 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
 
 type SyncRow = { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; finishedMs: number | null; watermark: string | null; data: string | null };
 
-export const readSync = (db: Database, stream: "catalog" | "done") =>
+const readSync = (db: Database, stream: "catalog" | "done") =>
   db.prepare("SELECT phase,cursor,next_due_ms AS nextDueMs,started_ms AS startedMs,finished_ms AS finishedMs,watermark,data_json AS data FROM chores_sync WHERE installation_id=? AND stream=?").bind(installationId, stream).first<SyncRow>();
 
 const saveSync = (db: Database, stream: "catalog" | "done", values: { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; watermark?: string | null; data?: string | null; finished?: number }) =>

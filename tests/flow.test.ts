@@ -183,6 +183,13 @@ test("Preview chores picks for today's meeting as if every expected member were 
   assert.equal(h.test.rows("SELECT 1 FROM chores_runs").length, 0, "nothing runs while off");
   assert.ok(h.test.rows("SELECT 1 FROM chores_catalog").length, "the catalogue is read while off");
   assert.equal((await h.admin("POST", "/today/assign", { date: today })).body.code, "chores_off", "no hand-run pass while off");
+  h.test.run("UPDATE chores_sync SET last_error='notion_unavailable' WHERE stream='catalog'");
+  const active = h.test.rows<{ id: string }>("SELECT page_id AS id FROM chores_catalog WHERE active=1").map((row) => row.id);
+  h.test.run("UPDATE chores_catalog SET active=0");
+  assert.equal((await h.admin("POST", "/preview", {})).body.empty, "catalog_error", "a failed sweep is not 'no chores'");
+  h.test.run("UPDATE chores_sync SET last_error=NULL WHERE stream='catalog'");
+  assert.equal((await h.admin("POST", "/preview", {})).body.empty, "no_chores");
+  for (const id of active) h.test.run("UPDATE chores_catalog SET active=1 WHERE page_id=?", id);
   // One member exempt and the others on a team, so the reply names who was left out and why.
   const exempt = members[members.length - 1]!;
   roster.members = members.map((member) => ({ ...member, labels: member.id === exempt.id ? [{ id: "label-exempt", name: "Test Chores exempt" }] : [{ id: "label-build", name: "Test Build" }] }));
@@ -232,6 +239,12 @@ test("migration 0006: an installation on in dry-run is switched off; dry-run is 
   h.test.run("UPDATE chores_settings SET enabled=1,dry_run=1");
   const { readSettings } = await import("../src/admin.ts");
   assert.equal((await readSettings(h.db as any, Date.now())).enabled, false);
+  // An Admin's save clears it, so Chores can be turned on even from a row that kept dry_run (a backup taken in that window).
+  const left = (await h.admin("GET", "/settings")).body;
+  assert.equal((await h.admin("PUT", "/settings", { revision: left.revision, enabled: true })).body.enabled, true);
+  h.test.run("UPDATE chores_settings SET dry_run=1");
+  const other = (await h.admin("GET", "/settings")).body;
+  assert.equal((await h.admin("PUT", "/settings", { revision: other.revision, kioskNotice: false })).body.enabled, false, "another card's save turns it off, never on");
   h.test.run("UPDATE chores_settings SET enabled=1,dry_run=0,revision=5");
   apply();
   assert.deepEqual(h.test.rows("SELECT enabled,dry_run AS dryRun,revision FROM chores_settings"), [{ enabled: 1, dryRun: 0, revision: 5 }], "a live installation stays on");

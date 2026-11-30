@@ -5,7 +5,6 @@
 import { listLabels, meetingsOnLocalDate, type D1Database } from "@lancerlogin/module-sdk/api";
 import { requireAdmin, type AdminRouteContext } from "./connection.ts";
 import { installationId, json, refuse, type Database } from "./http.ts";
-import { readSync } from "./job.ts";
 import { loadDay, planDay } from "./run.ts";
 import { localDate, timeZone } from "./time.ts";
 
@@ -18,7 +17,7 @@ export type Preview = {
   readonly meeting: { readonly date: string; readonly title: string; readonly startsAt: string } | null;
   /** Why there is nothing to pick: no required meeting within a week, the Chores database not read from Notion yet, or no
    * active chore runs that day. */
-  readonly empty: "no_meeting" | "catalog_unread" | "no_chores" | null;
+  readonly empty: "no_meeting" | "catalog_unread" | "catalog_error" | "no_chores" | null;
   readonly timeZone: string;
   readonly pairTeams: boolean;
   /** Members expected at the meeting who are on the active roster, before the "never" labels are applied. */
@@ -57,8 +56,9 @@ export async function preview(db: Database, now: number): Promise<Preview | Resp
   const expected = [...day.expected].filter((id) => day.roster.has(id));
   if (!day.chores.length) {
     // The job reads the Chores database every few minutes, also while Chores is off; until its first read finishes there's nothing to go on.
-    const read = (await readSync(db, "catalog"))?.finishedMs;
-    return { ...none, meeting, empty: read ? "no_chores" : "catalog_unread", pairTeams, expected: expected.length };
+    const sync = await db.prepare("SELECT finished_ms AS finishedMs,last_error AS lastError FROM chores_sync WHERE installation_id=? AND stream='catalog'").bind(installationId).first<{ finishedMs: number | null; lastError: string | null }>();
+    const empty = sync?.lastError ? "catalog_error" : sync?.finishedMs ? "no_chores" : "catalog_unread";
+    return { ...none, meeting, empty, pairTeams, expected: expected.length };
   }
 
   const { plan } = await planDay(db, day, crypto.randomUUID());

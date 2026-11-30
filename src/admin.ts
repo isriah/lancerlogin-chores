@@ -151,7 +151,7 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
     statements.push(db.prepare(`DELETE FROM chores_label_rules WHERE installation_id=? AND ${stillCurrent}`).bind(installationId, installationId, current.revision));
     for (const rule of rules) statements.push(db.prepare(`INSERT INTO chores_label_rules(installation_id,label_id,role,updated_ms) SELECT ?,?,?,? WHERE ${stillCurrent}`).bind(installationId, rule.labelId, rule.role, now, installationId, current.revision));
   }
-  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,assign_time=?,reassign_time=?,period=?,schedule_mode=?,assign_offset_minutes=?,reassign_offset_minutes=?,kiosk_notice=?,gate_mode=?,pair_teams=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
+  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,dry_run=0,assign_time=?,reassign_time=?,period=?,schedule_mode=?,assign_offset_minutes=?,reassign_offset_minutes=?,kiosk_notice=?,gate_mode=?,pair_teams=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
     .bind(next.enabled ? 1 : 0, next.assignTime, next.reassignTime, next.period, next.scheduleMode, next.assignOffsetMinutes, next.reassignOffsetMinutes, next.kioskNotice ? 1 : 0, next.gateMode, next.pairTeams ? 1 : 0, next.discordChannelId, now, installationId, current.revision));
   const results = await db.batch(statements);
   if (results.at(-1)?.meta?.changes !== 1) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");

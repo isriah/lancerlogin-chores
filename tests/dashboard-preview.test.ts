@@ -41,5 +41,6 @@ test("who wasn't picked, grouped by the labels that left them out", () => {
 test("nothing to preview", () => {
   assert.equal(emptyText(preview({ empty: "no_meeting", meeting: null })), "No required meeting in the next 7 days, so there's nothing to preview.");
   assert.equal(emptyText(preview({ empty: "catalog_unread" })), "Chores hasn't read the Chores database from Notion yet. It does within a few minutes of setup; try again shortly.");
+  assert.ok(emptyText(preview({ empty: "catalog_error" })).startsWith("Chores couldn't read the Chores database from Notion just now."));
   assert.equal(emptyText(preview({ empty: "no_chores" })), "No active chore in the Chores database runs on Tue, Dec 1, so there's nothing to preview.");
 });
