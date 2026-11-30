@@ -22,6 +22,8 @@ export type Settings = {
   readonly kioskNotice: boolean; readonly gateMode: GateMode;
   readonly discordChannelId: string | null;
   readonly excludedLabelIds: readonly string[]; readonly teamLabelIds: readonly string[];
+  /** Pair members across the team labels. Off keeps the team labels saved but ignores them. */
+  readonly pairTeams: boolean;
 };
 export type SettingsView = Settings & {
   readonly reportingStartDate: string | null; readonly timeZone: string;
@@ -37,13 +39,13 @@ const labelLimit = 100;
 /** Offsets reach at most 12 hours either side of the meeting's start. */
 export const offsetLimit = 720;
 
-type SettingsRow = { enabled: number; dryRun: number; revision: number; assignTime: string; reassignTime: string; period: string; channel: string | null; mode: string; assignOffset: number; reassignOffset: number; kioskNotice: number; gateMode: string };
+type SettingsRow = { enabled: number; dryRun: number; revision: number; assignTime: string; reassignTime: string; period: string; channel: string | null; mode: string; assignOffset: number; reassignOffset: number; kioskNotice: number; gateMode: string; pairTeams: number };
 
 /** The saved settings and label rules, creating the default row on first read. */
 export async function readSettings(db: Database, now: number): Promise<Settings> {
   await db.prepare(defaultSettingsSql).bind(installationId, now).run();
   const [row, rules] = await Promise.all([
-    db.prepare("SELECT enabled,dry_run AS dryRun,revision,assign_time AS assignTime,reassign_time AS reassignTime,period,discord_channel_id AS channel,schedule_mode AS mode,assign_offset_minutes AS assignOffset,reassign_offset_minutes AS reassignOffset,kiosk_notice AS kioskNotice,gate_mode AS gateMode FROM chores_settings WHERE installation_id=?").bind(installationId).first<SettingsRow>(),
+    db.prepare("SELECT enabled,dry_run AS dryRun,revision,assign_time AS assignTime,reassign_time AS reassignTime,period,discord_channel_id AS channel,schedule_mode AS mode,assign_offset_minutes AS assignOffset,reassign_offset_minutes AS reassignOffset,kiosk_notice AS kioskNotice,gate_mode AS gateMode,pair_teams AS pairTeams FROM chores_settings WHERE installation_id=?").bind(installationId).first<SettingsRow>(),
     db.prepare("SELECT label_id AS labelId,role FROM chores_label_rules WHERE installation_id=? ORDER BY label_id").bind(installationId).all<{ labelId: string; role: string }>(),
   ]);
   const ruleRows = rules.results ?? [];
@@ -56,6 +58,7 @@ export async function readSettings(db: Database, now: number): Promise<Settings>
     discordChannelId: row?.channel ?? null,
     excludedLabelIds: ruleRows.filter((rule) => rule.role === "excluded").map((rule) => rule.labelId),
     teamLabelIds: ruleRows.filter((rule) => rule.role === "team").map((rule) => rule.labelId),
+    pairTeams: row?.pairTeams !== 0,
   };
 }
 
@@ -81,10 +84,10 @@ const labelList = (value: unknown, field: string): string[] | Response => {
 /** PUT /settings: { revision, ...any of the settings fields }. */
 async function saveSettings(context: AdminRouteContext, db: Database, actor: string, now: number): Promise<Response> {
   const input = object(await context.json(8192));
-  const allowed = ["revision", "enabled", "dryRun", "assignTime", "reassignTime", "period", "scheduleMode", "assignOffsetMinutes", "reassignOffsetMinutes", "kioskNotice", "gateMode", "discordChannelId", "excludedLabelIds", "teamLabelIds"];
+  const allowed = ["revision", "enabled", "dryRun", "assignTime", "reassignTime", "period", "scheduleMode", "assignOffsetMinutes", "reassignOffsetMinutes", "kioskNotice", "gateMode", "discordChannelId", "excludedLabelIds", "teamLabelIds", "pairTeams"];
   if (Object.keys(input).some((key) => !allowed.includes(key))) return refuse(400, "validation", "Send the settings fields only.");
   if (!Number.isSafeInteger(input.revision)) return refuse(400, "validation", "Reload the page and try again.");
-  for (const key of ["enabled", "dryRun", "kioskNotice"]) if (key in input && typeof input[key] !== "boolean") return refuse(400, "validation", `Send ${key} as true or false.`, { field: key });
+  for (const key of ["enabled", "dryRun", "kioskNotice", "pairTeams"]) if (key in input && typeof input[key] !== "boolean") return refuse(400, "validation", `Send ${key} as true or false.`, { field: key });
   for (const key of ["assignTime", "reassignTime"]) if (key in input && (typeof input[key] !== "string" || !timePattern.test(input[key] as string))) return refuse(400, "validation", "Enter a time such as 3:00 PM.", { field: key });
   if ("period" in input && input.period !== "week" && input.period !== "day") return refuse(400, "validation", "Choose a crew period.", { field: "period" });
   if ("gateMode" in input && input.gateMode !== "off" && input.gateMode !== "warn" && input.gateMode !== "block") return refuse(400, "validation", "Choose what happens at check-out.", { field: "gateMode" });
@@ -107,6 +110,7 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
     reassignOffsetMinutes: typeof input.reassignOffsetMinutes === "number" ? input.reassignOffsetMinutes : current.reassignOffsetMinutes,
     kioskNotice: typeof input.kioskNotice === "boolean" ? input.kioskNotice : current.kioskNotice,
     gateMode: (input.gateMode ?? current.gateMode) as GateMode,
+    pairTeams: typeof input.pairTeams === "boolean" ? input.pairTeams : current.pairTeams,
     discordChannelId: "discordChannelId" in input ? input.discordChannelId as string | null : current.discordChannelId,
   };
   if (next.scheduleMode === "fixed" && next.reassignTime <= next.assignTime) return refuse(400, "validation", "The replacement time must be later than the assignment time.", { field: "reassignTime" });
@@ -144,8 +148,8 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
     statements.push(db.prepare(`DELETE FROM chores_label_rules WHERE installation_id=? AND ${stillCurrent}`).bind(installationId, installationId, current.revision));
     for (const rule of rules) statements.push(db.prepare(`INSERT INTO chores_label_rules(installation_id,label_id,role,updated_ms) SELECT ?,?,?,? WHERE ${stillCurrent}`).bind(installationId, rule.labelId, rule.role, now, installationId, current.revision));
   }
-  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,dry_run=?,assign_time=?,reassign_time=?,period=?,schedule_mode=?,assign_offset_minutes=?,reassign_offset_minutes=?,kiosk_notice=?,gate_mode=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
-    .bind(next.enabled ? 1 : 0, next.dryRun ? 1 : 0, next.assignTime, next.reassignTime, next.period, next.scheduleMode, next.assignOffsetMinutes, next.reassignOffsetMinutes, next.kioskNotice ? 1 : 0, next.gateMode, next.discordChannelId, now, installationId, current.revision));
+  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,dry_run=?,assign_time=?,reassign_time=?,period=?,schedule_mode=?,assign_offset_minutes=?,reassign_offset_minutes=?,kiosk_notice=?,gate_mode=?,pair_teams=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
+    .bind(next.enabled ? 1 : 0, next.dryRun ? 1 : 0, next.assignTime, next.reassignTime, next.period, next.scheduleMode, next.assignOffsetMinutes, next.reassignOffsetMinutes, next.kioskNotice ? 1 : 0, next.gateMode, next.pairTeams ? 1 : 0, next.discordChannelId, now, installationId, current.revision));
   const results = await db.batch(statements);
   if (results.at(-1)?.meta?.changes !== 1) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");
 
@@ -155,6 +159,7 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
     next.assignTime !== current.assignTime || next.reassignTime !== current.reassignTime || next.period !== current.period || next.scheduleMode !== current.scheduleMode || next.assignOffsetMinutes !== current.assignOffsetMinutes || next.reassignOffsetMinutes !== current.reassignOffsetMinutes ? "chores.schedule_changed" : "",
     next.discordChannelId !== current.discordChannelId ? "chores.discord_channel_changed" : "",
     next.kioskNotice !== current.kioskNotice || next.gateMode !== current.gateMode ? "chores.kiosk_changed" : "",
+    next.pairTeams !== current.pairTeams ? (next.pairTeams ? "chores.pairing_on" : "chores.pairing_off") : "",
     rules ? "chores.label_rules_changed" : "",
   ].filter(Boolean);
   if (changes.length) await db.batch(changes.map((action) => audit(db, actor, action, now)));

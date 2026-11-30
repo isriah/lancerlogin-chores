@@ -115,8 +115,9 @@ const manifest = {
   // runs, crews, assignments and sync state start empty and are rebuilt from Notion.
   // Version 2 (v1.1.0) adds the meeting-relative schedule to chores_settings; older backups restore on fixed times.
   // Version 3 (v1.2.0) adds the kiosk notice and gate; older backups restore with the notice on and the gate off.
+  // Version 4 (v1.3.0) adds the pairing switch; older backups restore with pairing on.
   backup: {
-    version: 3,
+    version: 4,
     tables: ["chores_settings", "chores_label_rules"],
     nonPortableTables: ["chores_notion", "chores_catalog", "chores_runs", "chores_crew", "chores_assignments", "chores_sync", "chores_events", "chores_gate_events"],
   },

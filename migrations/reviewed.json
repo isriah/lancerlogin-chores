@@ -14,5 +14,9 @@
   {
     "name": "0004_kiosk_gate.sql",
     "sha256": "05d82f0bde4f201c4cc8b5ce8acde204b85e07cf58a20770b5dcf6e88567a6cf"
+  },
+  {
+    "name": "0005_pairing_switch.sql",
+    "sha256": "ef0f64ae06a442fcba2593b83da0abf84c6ece55029ae6695f1dbdb99fbc0086"
   }
 ]
