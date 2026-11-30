@@ -377,8 +377,17 @@ test("kiosk: the check-in notice, Remind, Don't let them, Release, and every cas
   assert.equal(view.assignments.find((item: any) => item.id === holder.id).canRelease, false);
   assert.ok(view.assignments.find((item: any) => item.id === holder.id).gate.releasedMs);
 
-  // Lets members out: Done, a stale Done copy, Chores in dry-run.
+  // Lets members out: no Chore log row to tick yet, Done, a stale Done copy, Chores in dry-run.
   const other = live(h, today).find((item) => item.status === "assigned" && item.memberId && item.memberId !== holder.memberId)!;
+  const page = h.test.rows<{ page: string | null }>("SELECT notion_page_id AS page FROM chores_assignments WHERE id=?", other.id)[0]!.page;
+  h.test.run("UPDATE chores_assignments SET notion_page_id=NULL,notion_state='failed' WHERE id=?", other.id);
+  assert.deepEqual(await kioskCheckOut(context(other.memberId!), now), { outcome: "allow" }, "no Chore log row to tick");
+  h.test.run("UPDATE chores_assignments SET notion_page_id=?,notion_state='created' WHERE id=?", page ?? "d1000000-0000-4000-8000-00000000abcd", other.id);
+  // A long chore name is shortened so the instruction still fits.
+  h.test.run("UPDATE chores_assignments SET chore_name='Sweep and mop the machine shop floor' WHERE id=?", other.id);
+  const long = await kioskCheckOut(context(other.memberId!), now);
+  assert.equal(long.outcome, "block");
+  assert.ok(long.outcome === "block" && long.notice.lines[0]!.endsWith("ask a coach to release you.") && long.notice.lines[0]!.length <= 80, long.outcome === "block" ? long.notice.lines[0] : "");
   h.test.run("UPDATE chores_sync SET finished_ms=? WHERE stream='done'", now - staleDoneMs - 1);
   assert.deepEqual(await kioskCheckOut(context(other.memberId!), now), { outcome: "allow" }, "stale Done copy");
   h.test.run("UPDATE chores_sync SET finished_ms=? WHERE stream='done'", now);
