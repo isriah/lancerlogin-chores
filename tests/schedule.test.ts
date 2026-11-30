@@ -30,16 +30,19 @@ test("meeting mode has nothing due without a meeting, and holds times inside the
 });
 
 test("older backups restore on fixed times with the default offsets, the kiosk notice on, the gate off and pairing on", async () => {
-  assert.equal(backupVersion, 4);
+  assert.equal(backupVersion, 5);
   const manifest = (await import("../src/manifest.ts")).default;
   const api = (await import("../src/api.ts")).default as { backup: { version: number } };
   assert.deepEqual([manifest.backup.version, api.backup.version], [backupVersion, backupVersion], "the manifest, the backup adapter and backup.ts agree");
   const tables = normalizeBackup({ chores_settings: [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30" }], chores_label_rules: [] }, 1);
-  assert.deepEqual(tables.chores_settings, [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30", schedule_mode: "fixed", assign_offset_minutes: -30, reassign_offset_minutes: 30, kiosk_notice: 1, gate_mode: "off", pair_teams: 1 }]);
+  assert.deepEqual(tables.chores_settings, [{ installation_id: "primary", assign_time: "16:00", reassign_time: "16:30", schedule_mode: "fixed", assign_offset_minutes: -30, reassign_offset_minutes: 30, kiosk_notice: 1, gate_mode: "off", pair_teams: 1, enabled: 0, dry_run: 0 }]);
   const v2 = normalizeBackup({ chores_settings: [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20 }] }, 2);
-  assert.deepEqual(v2.chores_settings, [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20, kiosk_notice: 1, gate_mode: "off", pair_teams: 1 }], "a version 2 backup keeps its schedule");
+  assert.deepEqual(v2.chores_settings, [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20, kiosk_notice: 1, gate_mode: "off", pair_teams: 1, enabled: 0, dry_run: 0 }], "a version 2 backup keeps its schedule; a row without dry_run was in dry-run (the default) and restores off");
   const v3 = normalizeBackup({ chores_settings: [{ installation_id: "primary", kiosk_notice: 0, gate_mode: "block" }] }, 3);
-  assert.deepEqual(v3.chores_settings, [{ installation_id: "primary", kiosk_notice: 0, gate_mode: "block", pair_teams: 1 }], "a version 3 backup keeps its kiosk settings and pairs");
-  const current = { chores_settings: [{ installation_id: "primary", schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20, kiosk_notice: 0, gate_mode: "block", pair_teams: 0 }] };
-  assert.deepEqual(normalizeBackup(structuredClone(current), 4), current, "a current backup is left alone");
+  assert.deepEqual(v3.chores_settings, [{ installation_id: "primary", kiosk_notice: 0, gate_mode: "block", pair_teams: 1, enabled: 0, dry_run: 0 }], "a version 3 backup keeps its kiosk settings and pairs");
+  // Version 4 and older: a backup taken in dry-run restores with Chores off; every row restores with dry_run 0.
+  const v4 = normalizeBackup({ chores_settings: [{ installation_id: "primary", enabled: 1, dry_run: 1, pair_teams: 0 }, { installation_id: "other", enabled: 1, dry_run: 0, pair_teams: 1 }] }, 4);
+  assert.deepEqual(v4.chores_settings, [{ installation_id: "primary", enabled: 0, dry_run: 0, pair_teams: 0 }, { installation_id: "other", enabled: 1, dry_run: 0, pair_teams: 1 }]);
+  const current = { chores_settings: [{ installation_id: "primary", enabled: 1, dry_run: 0, schedule_mode: "meeting", assign_offset_minutes: -10, reassign_offset_minutes: 20, kiosk_notice: 0, gate_mode: "block", pair_teams: 0 }] };
+  assert.deepEqual(normalizeBackup(structuredClone(current), 5), current, "a current backup is left alone");
 });

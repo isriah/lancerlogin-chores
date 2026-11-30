@@ -7,7 +7,7 @@ import {
 } from "../src/dashboard/chores-settings-model.ts";
 
 const settings = (overrides: Partial<Settings> = {}): Settings => ({
-  enabled: true, dryRun: true, revision: 7, assignTime: "15:00", reassignTime: "15:30", period: "week", discordChannelId: null,
+  enabled: true, revision: 7, assignTime: "15:00", reassignTime: "15:30", period: "week", discordChannelId: null,
   scheduleMode: "fixed", assignOffsetMinutes: -30, reassignOffsetMinutes: 30, nextMeeting: null, weekMeetings: [], kioskNotice: true, gateMode: "off",
   excludedLabelIds: ["l-exempt"], teamLabelIds: ["l-cad"], pairTeams: true, reportingStartDate: "2026-09-07", timeZone: "America/Los_Angeles", ...overrides,
 });
@@ -19,11 +19,11 @@ const labels: Label[] = [
 ];
 
 test("each card sends only its own fields with the shared revision", () => {
-  const draft = { enabled: false, dryRun: false, scheduleMode: "meeting", assignTime: "16:00", reassignTime: "16:30", assignOffsetMinutes: -15, reassignOffsetMinutes: 45, period: "day", discordChannelId: "ch1", excludedLabelIds: [], teamLabelIds: [] };
+  const draft = { enabled: false, scheduleMode: "meeting", assignTime: "16:00", reassignTime: "16:30", assignOffsetMinutes: -15, reassignOffsetMinutes: 45, period: "day", discordChannelId: "ch1", excludedLabelIds: [], teamLabelIds: [] };
   assert.deepEqual(cardBody("schedule", 7, draft), { revision: 7, scheduleMode: "meeting", assignTime: "16:00", reassignTime: "16:30", assignOffsetMinutes: -15, reassignOffsetMinutes: 45, period: "day" });
   assert.deepEqual(cardBody("discord", 7, draft), { revision: 7, discordChannelId: "ch1" });
   assert.deepEqual(cardBody("who", 7, { ...draft, pairTeams: false }), { revision: 7, excludedLabelIds: [], teamLabelIds: [], pairTeams: false });
-  assert.deepEqual(cardBody("chores", 7, draft), { revision: 7, enabled: false, dryRun: false });
+  assert.deepEqual(cardBody("chores", 7, draft), { revision: 7, enabled: false });
   assert.deepEqual(cardBody("kiosk", 7, { ...draft, kioskNotice: false, gateMode: "block" }), { revision: 7, kioskNotice: false, gateMode: "block" });
 });
 

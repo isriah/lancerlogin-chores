@@ -6,6 +6,7 @@ import { requireAdmin, type AdminRouteContext } from "./connection.ts";
 import { channelInfo, listChannels, validChannelId } from "./discord.ts";
 import { audit, installationId, json, object, refuse, type Database, type Statement } from "./http.ts";
 import { localDate, timeZone } from "./time.ts";
+import { previewRoute } from "./preview.ts";
 import { todayRoute, upcomingMeeting, weekMeetings } from "./today.ts";
 
 export type Period = "week" | "day";
@@ -14,7 +15,9 @@ export type ScheduleMode = "fixed" | "meeting";
 /** What the kiosk does when a member checks out before their chore is Done: let them, remind them, or refuse. */
 export type GateMode = "off" | "warn" | "block";
 export type Settings = {
-  readonly enabled: boolean; readonly dryRun: boolean; readonly revision: number;
+  /** Dry-run was retired in v1.3.0 for Preview chores: migration 0006 cleared it, so it is always false. The column and
+   * the dry-run rows from earlier versions stay, and every live query still filters on dry_run=0. */
+  readonly enabled: boolean; readonly dryRun: false; readonly revision: number;
   readonly assignTime: string; readonly reassignTime: string; readonly period: Period;
   /** Offsets are signed minutes from the meeting's start: -30 is 30 minutes before it. */
   readonly scheduleMode: ScheduleMode; readonly assignOffsetMinutes: number; readonly reassignOffsetMinutes: number;
@@ -33,7 +36,7 @@ export type SettingsView = Settings & {
   readonly weekMeetings: readonly { readonly date: string; readonly title: string; readonly startsAt: string }[] | null;
 };
 
-export const defaultSettingsSql = "INSERT OR IGNORE INTO chores_settings(installation_id,updated_ms) VALUES (?,?)";
+export const defaultSettingsSql = "INSERT OR IGNORE INTO chores_settings(installation_id,dry_run,updated_ms) VALUES (?,0,?)";
 const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
 const labelLimit = 100;
 /** Offsets reach at most 12 hours either side of the meeting's start. */
@@ -50,7 +53,8 @@ export async function readSettings(db: Database, now: number): Promise<Settings>
   ]);
   const ruleRows = rules.results ?? [];
   return {
-    enabled: row?.enabled === 1, dryRun: row?.dryRun !== 0, revision: Number(row?.revision ?? 0),
+    // A dry_run still set means migration 0006 hasn't applied yet: treat that installation as off, never as live.
+    enabled: row?.enabled === 1 && row?.dryRun === 0, dryRun: false, revision: Number(row?.revision ?? 0),
     assignTime: row?.assignTime ?? "15:00", reassignTime: row?.reassignTime ?? "15:30", period: row?.period === "day" ? "day" : "week",
     scheduleMode: row?.mode === "meeting" ? "meeting" : "fixed",
     assignOffsetMinutes: Number(row?.assignOffset ?? -30), reassignOffsetMinutes: Number(row?.reassignOffset ?? 30),
@@ -84,10 +88,10 @@ const labelList = (value: unknown, field: string): string[] | Response => {
 /** PUT /settings: { revision, ...any of the settings fields }. */
 async function saveSettings(context: AdminRouteContext, db: Database, actor: string, now: number): Promise<Response> {
   const input = object(await context.json(8192));
-  const allowed = ["revision", "enabled", "dryRun", "assignTime", "reassignTime", "period", "scheduleMode", "assignOffsetMinutes", "reassignOffsetMinutes", "kioskNotice", "gateMode", "discordChannelId", "excludedLabelIds", "teamLabelIds", "pairTeams"];
+  const allowed = ["revision", "enabled", "assignTime", "reassignTime", "period", "scheduleMode", "assignOffsetMinutes", "reassignOffsetMinutes", "kioskNotice", "gateMode", "discordChannelId", "excludedLabelIds", "teamLabelIds", "pairTeams"];
   if (Object.keys(input).some((key) => !allowed.includes(key))) return refuse(400, "validation", "Send the settings fields only.");
   if (!Number.isSafeInteger(input.revision)) return refuse(400, "validation", "Reload the page and try again.");
-  for (const key of ["enabled", "dryRun", "kioskNotice", "pairTeams"]) if (key in input && typeof input[key] !== "boolean") return refuse(400, "validation", `Send ${key} as true or false.`, { field: key });
+  for (const key of ["enabled", "kioskNotice", "pairTeams"]) if (key in input && typeof input[key] !== "boolean") return refuse(400, "validation", `Send ${key} as true or false.`, { field: key });
   for (const key of ["assignTime", "reassignTime"]) if (key in input && (typeof input[key] !== "string" || !timePattern.test(input[key] as string))) return refuse(400, "validation", "Enter a time such as 3:00 PM.", { field: key });
   if ("period" in input && input.period !== "week" && input.period !== "day") return refuse(400, "validation", "Choose a crew period.", { field: "period" });
   if ("gateMode" in input && input.gateMode !== "off" && input.gateMode !== "warn" && input.gateMode !== "block") return refuse(400, "validation", "Choose what happens at check-out.", { field: "gateMode" });
@@ -101,7 +105,6 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
   if (input.revision !== current.revision) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");
   const next = {
     enabled: typeof input.enabled === "boolean" ? input.enabled : current.enabled,
-    dryRun: typeof input.dryRun === "boolean" ? input.dryRun : current.dryRun,
     assignTime: typeof input.assignTime === "string" ? input.assignTime : current.assignTime,
     reassignTime: typeof input.reassignTime === "string" ? input.reassignTime : current.reassignTime,
     period: (input.period ?? current.period) as Period,
@@ -148,14 +151,13 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
     statements.push(db.prepare(`DELETE FROM chores_label_rules WHERE installation_id=? AND ${stillCurrent}`).bind(installationId, installationId, current.revision));
     for (const rule of rules) statements.push(db.prepare(`INSERT INTO chores_label_rules(installation_id,label_id,role,updated_ms) SELECT ?,?,?,? WHERE ${stillCurrent}`).bind(installationId, rule.labelId, rule.role, now, installationId, current.revision));
   }
-  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,dry_run=?,assign_time=?,reassign_time=?,period=?,schedule_mode=?,assign_offset_minutes=?,reassign_offset_minutes=?,kiosk_notice=?,gate_mode=?,pair_teams=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
-    .bind(next.enabled ? 1 : 0, next.dryRun ? 1 : 0, next.assignTime, next.reassignTime, next.period, next.scheduleMode, next.assignOffsetMinutes, next.reassignOffsetMinutes, next.kioskNotice ? 1 : 0, next.gateMode, next.pairTeams ? 1 : 0, next.discordChannelId, now, installationId, current.revision));
+  statements.push(db.prepare("UPDATE chores_settings SET enabled=?,dry_run=0,assign_time=?,reassign_time=?,period=?,schedule_mode=?,assign_offset_minutes=?,reassign_offset_minutes=?,kiosk_notice=?,gate_mode=?,pair_teams=?,discord_channel_id=?,revision=revision+1,updated_ms=? WHERE installation_id=? AND revision=?")
+    .bind(next.enabled ? 1 : 0, next.assignTime, next.reassignTime, next.period, next.scheduleMode, next.assignOffsetMinutes, next.reassignOffsetMinutes, next.kioskNotice ? 1 : 0, next.gateMode, next.pairTeams ? 1 : 0, next.discordChannelId, now, installationId, current.revision));
   const results = await db.batch(statements);
   if (results.at(-1)?.meta?.changes !== 1) return refuse(409, "stale", "These settings changed since the page loaded. Reload to see the latest and try again.");
 
   const changes = [
     next.enabled !== current.enabled ? (next.enabled ? "chores.enabled" : "chores.disabled") : "",
-    next.dryRun !== current.dryRun ? (next.dryRun ? "chores.dry_run_on" : "chores.dry_run_off") : "",
     next.assignTime !== current.assignTime || next.reassignTime !== current.reassignTime || next.period !== current.period || next.scheduleMode !== current.scheduleMode || next.assignOffsetMinutes !== current.assignOffsetMinutes || next.reassignOffsetMinutes !== current.reassignOffsetMinutes ? "chores.schedule_changed" : "",
     next.discordChannelId !== current.discordChannelId ? "chores.discord_channel_changed" : "",
     next.kioskNotice !== current.kioskNotice || next.gateMode !== current.gateMode ? "chores.kiosk_changed" : "",
@@ -176,6 +178,7 @@ export async function adminRoute(context: AdminRouteContext): Promise<Response |
     const { userId } = await requireAdmin(context);
     return method === "GET" ? json(await settingsView(db, now)) : saveSettings(context, db, userId, now);
   }
+  if (path === "/preview") return previewRoute(context);
   if (path === "/labels" && method === "GET") {
     await requireAdmin(context);
     return json({ labels: await listLabels(db as unknown as D1Database, installationId) });

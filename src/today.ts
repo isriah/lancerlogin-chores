@@ -1,6 +1,7 @@
 // /admin/chores/today: Today's chores for Admins and Operators, and its actions. Running a pass here plans it at once (local
 // work only); the job then writes the Chore log and posts to Discord. Every response is the whole page's state.
 import { listNotionPeopleAccounts, meetingsOnLocalDate, type D1Database } from "@lancerlogin/module-sdk/api";
+import { readSettings } from "./admin.ts";
 import { type AdminRouteContext, readConnection, refusalProblem } from "./connection.ts";
 import { channelInfo, postTitle } from "./discord.ts";
 import { installationId, json, object, refuse, type Database } from "./http.ts";
@@ -210,6 +211,10 @@ export async function todayRoute(context: AdminRouteContext, path: string): Prom
 
   if (method !== "POST") return undefined;
   const input = object(await context.json(2048));
+  // While Chores is off nothing is picked or moved by hand: a run saved now would be delivered once it's turned on.
+  if (path === "/today/assign" || path === "/today/reassign" || path === "/today/reassign-slot") {
+    if (!(await readSettings(db, now)).enabled) return refuse(409, "chores_off", "Chores is off. An Admin can turn it on in Settings > Chores.");
+  }
   if (path === "/today/assign" || path === "/today/reassign") {
     const day = await loadDay(db, now);
     if (input.date !== day.date) return refuse(409, "stale", "The day changed since the page loaded. Reload to see today's chores.");

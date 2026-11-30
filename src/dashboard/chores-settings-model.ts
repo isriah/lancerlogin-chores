@@ -10,7 +10,7 @@ export const discordPath = "/settings/integrations";
 export const discordLabel = "Settings > Integrations > Discord";
 
 export type Settings = {
-  readonly enabled: boolean; readonly dryRun: boolean; readonly revision: number;
+  readonly enabled: boolean; readonly revision: number;
   readonly assignTime: string; readonly reassignTime: string;
   readonly period: "week" | "day";
   /** "meeting": the passes run at offsets (signed minutes; -30 is 30 minutes before) from the first required meeting's start. */
@@ -31,7 +31,7 @@ export type ChannelsReply = { readonly connected: true; readonly channels: reado
 
 /** The fields each card saves, so a card never sends another card's unsaved edits. */
 export const cardFields = {
-  chores: ["enabled", "dryRun"],
+  chores: ["enabled"],
   schedule: ["scheduleMode", "assignTime", "reassignTime", "assignOffsetMinutes", "reassignOffsetMinutes", "period"],
   who: ["excludedLabelIds", "teamLabelIds", "pairTeams"],
   discord: ["discordChannelId"],
@@ -82,7 +82,7 @@ export function scheduleTip(timeZone: string): string {
   return `Chores run only on days with a required meeting, in the installation's time zone (${timeZoneName(timeZone)}). Chores checks every 5 minutes, so a pass can start up to 5 minutes after its time. Relative times count from the first required meeting of the day; if a meeting moves after chores are assigned, the assignments stay and the replacement time follows the meeting.`;
 }
 /** HH:MM of an instant in the installation's time zone. */
-function zoneClock(ms: number, timeZone: string): string {
+export function zoneClock(ms: number, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(ms);
   const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "00";
   return `${get("hour")}:${get("minute")}`;

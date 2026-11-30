@@ -55,9 +55,11 @@ export async function step(db: Database, services: JobServices, now: number): Pr
     readSettings(db, now), timeZone(db), readConnection(db),
     db.prepare("SELECT COUNT(*) AS count, MIN(seen_ms) AS oldest FROM chores_catalog WHERE installation_id=? AND active=1").bind(installationId).first<{ count: number; oldest: number | null }>(),
   ]);
-  if (!settings.enabled) return "idle";
   const schema = parseSchema(connection);
   const notionOk = Boolean(schema) && !connection?.rejectionCode;
+  // While off, only the Chores catalogue is kept fresh (a read of Notion), so Preview chores shows the chores as Notion has
+  // them before an Admin turns Chores on. Nothing is picked, written or posted.
+  if (!settings.enabled) return notionOk ? catalogStep(db, services, schema!, connection, now, false) : "idle";
   const date = localDate(now, zone);
 
   // 1. The day's passes, when due. When the catalogue is empty or stale, one sweep of it runs first (finished or failed),
