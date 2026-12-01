@@ -53,7 +53,7 @@ async function doneInNotion(db: Database, notion: Reader | undefined, pageId: st
     const row = await db.prepare("SELECT schema_json AS schemaJson FROM chores_notion WHERE installation_id=?").bind(installationId).first<{ schemaJson: string | null }>();
     const done = row?.schemaJson ? (JSON.parse(row.schemaJson) as Schema).log?.properties?.done : undefined;
     if (!done) return undefined;
-    const page = await notion.page("log", pageId) as { in_trash?: unknown; archived?: unknown } | null;
+    const page = await notion.page("log", pageId) as Record<string, any>;
     if (page?.in_trash || page?.archived) return undefined;
     const value = pageProperty(page, done)?.checkbox;
     return typeof value === "boolean" ? value : undefined;
