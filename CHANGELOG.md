@@ -4,6 +4,15 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.4.1] - 2026-11-30
+
+Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.4.1.md). No migration; backup version 5.
+
+### Fixed
+
+- Discord posts link chore names on any Notion host, including app.notion.com.
+- Reshuffle chores starts the chores it moves fresh: earlier Reassigned rows are dropped and trashed in Notion, and everyone picked is Assigned.
+
 ## [1.4.0] - 2026-11-30
 
 Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`). [Release notes](docs/releases/v1.4.0.md). Migration 0007 adds `chores_assignments.retired_by`; backup version 5.
