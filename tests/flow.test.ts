@@ -592,7 +592,10 @@ test("Reshuffle chores: chores not Done move to checked-in members, old log rows
   const { changed, unfilled, kept } = result.body.reshuffled;
   assert.equal(kept, 1);
   assert.ok(changed >= 2, `the two members without a chore take one each (changed ${changed})`);
-  assert.equal(changed, h.test.rows("SELECT 1 FROM chores_assignments WHERE status='replacement'").length, "the count is what the batch made");
+  const beforeIds = new Set(before.map((row) => row.id));
+  const fresh = () => live(h, today).filter((row) => !beforeIds.has(row.id));
+  assert.equal(changed, fresh().length, "the count is what the batch made");
+  assert.ok(fresh().every((row) => row.status === "assigned"), "new holders are plain Assigned rows");
   assert.equal(unfilled, 0);
 
   const rows = live(h, today);
@@ -613,13 +616,14 @@ test("Reshuffle chores: chores not Done move to checked-in members, old log rows
     assert.equal(h.test.rows<{ done: number }>("SELECT done FROM chores_assignments WHERE id=?", late.id)[0]!.done, 1);
   }
   assert.equal(logRows(notion).length, 4 + (lateRetired ? 1 : 0), "the log shows today's holders, and the Done page kept");
+  assert.equal(h.test.rows("SELECT 1 FROM chores_assignments WHERE status='reassigned'").length, lateRetired ? 1 : 0, "dropped rows are gone once their pages are trashed");
   assert.ok(live(h, today).every((row) => row.status === "reassigned" || row.notionState === "created"));
   // One updated list, a reply to the post, pinging exactly the holders whose chore changed.
   assert.equal(h.discord.state.sent.length, 2);
   const list = h.discord.state.sent[1]!.body;
   assert.match(list.content, /\(updated\)/);
   assert.equal(list.message_reference.message_id, h.discord.state.sent[0]!.id);
-  const moved = live(h, today).filter((row) => row.status === "replacement").map((row) => members.find((member) => member.id === row.memberId)!.discordUserId).filter(Boolean).sort();
+  const moved = fresh().map((row) => members.find((member) => member.id === row.memberId)!.discordUserId).filter(Boolean).sort();
   assert.deepEqual([...list.allowed_mentions.users].sort(), moved);
   // Reshuffled-away holdings don't count as chore days.
   const { daysAssigned } = await import("../src/run.ts");
@@ -659,4 +663,27 @@ test("review fixes: a reshuffle before the post still announces the new holders;
   assert.equal(h.test.rows("SELECT 1 FROM chores_events WHERE kind='list.discord_sending'").length, 0);
   assert.equal((await h.admin("GET", "/today")).body.canPostList, true);
   assert.equal(h.discord.state.sent.length, 2);
+}));
+
+test("Reshuffle starts fresh: an earlier replacement's Reassigned row and Replacement row go, everyone is Assigned", () => day(async (h, notion, today) => {
+  await h.drain();
+  // A holder leaves and the replacement pass replaces them: a Reassigned row (Status updated in Notion) and a Replacement row.
+  const leaving = live(h, today).find((row) => row.status === "assigned")!;
+  attendance.present[today] = attendance.present[today]!.filter((row) => row.memberId !== leaving.memberId);
+  assert.equal((await h.admin("POST", "/today/reassign", { date: today })).status, 200);
+  await h.drain();
+  const old = h.test.rows<{ id: string; notionPageId: string }>("SELECT id,notion_page_id AS notionPageId FROM chores_assignments WHERE status='reassigned'");
+  assert.ok(old.length >= 1, "the replacement pass left Reassigned rows");
+  attendance.present[today]!.push({ memberId: "m-f", meetingId: "meeting-1", firstCheckInAt: `${today}T20:00:00.000Z`, checkedOut: false });
+
+  const result = await h.admin("POST", "/today/reshuffle", { date: today }, "operator");
+  assert.equal(result.status, 200, result.text);
+  assert.ok(result.body.assignments.every((row: { status: string }) => row.status === "assigned" || row.status === "unfilled"), "Today's chores shows no Reassigned or Replacement rows");
+  assert.ok(result.body.assignments.every((row: { replaces: string | null }) => row.replaces === null));
+  await h.drain();
+  assert.ok(old.every((row) => notion.pages.get(row.notionPageId).in_trash === true), "the earlier Reassigned pages are trashed");
+  assert.equal(h.test.rows("SELECT 1 FROM chores_assignments WHERE status IN ('reassigned','replacement')").length, 0, "nothing of the old assignments is left");
+  assert.ok(logRows(notion).every((row: any) => row.properties.Status.select.id === "stat-0"), "the Chore log shows only Assigned rows");
+  const report = h.test.rows<{ status: string }>("SELECT status FROM chores_assignments WHERE retired_by IS NULL");
+  assert.ok(report.every((row) => row.status === "assigned" || row.status === "unfilled"));
 }));

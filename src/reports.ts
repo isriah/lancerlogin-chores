@@ -13,7 +13,8 @@ type Assignment = { id: string; runDate: string; choreName: string; memberId: st
 export const statusLabels: Readonly<Record<Status, string>> = Object.freeze({ assigned: "Assigned", replacement: "Replacement", reassigned: "Reassigned", unfilled: "Unfilled" });
 
 // Real assignments only: dry-run rows are never reported. The period is by run date; no `from` means all history.
-const periodSql = "installation_id=? AND dry_run=0 AND (? IS NULL OR run_date>=?) AND run_date<=?";
+// A row a reshuffle dropped is not reported: it waits only for its Chore log page to be trashed.
+const periodSql = "installation_id=? AND dry_run=0 AND retired_by IS NULL AND (? IS NULL OR run_date>=?) AND run_date<=?";
 const periodBindings = (context: ReportProjectionContext) => [installationId, context.from ?? null, context.from ?? null, context.to];
 
 async function assignments(db: D1Database, context: ReportProjectionContext) {
