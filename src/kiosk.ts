@@ -1,21 +1,25 @@
 // Chores at the kiosk (module SDK 1.13.0): Core calls these during a live kiosk scan, with a short time limit, and lets the
-// scan through on any error. They read only Chores' own tables, never Notion: two reads, plus one batch when the gate acts.
-// Contract: plans/CHORES-KIOSK-CONTRACT.md.
+// scan through on any error. Check-in reads only Chores' own tables. Check-out reads them too, and before it reminds or
+// refuses a member it reads their Chore log row from Notion (SDK 1.14.0), so a chore ticked Done a moment ago counts at
+// once. Contract: plans/CHORES-KIOSK-CONTRACT.md.
 import type { KioskCheckOutDecision, KioskScanContext, KioskScanNotice } from "@lancerlogin/module-sdk/api";
 import { installationId, type Database } from "./http.ts";
+import { pageProperty, type Schema } from "./notion.ts";
 
 /** Done is copied from Notion every 5 minutes; a copy older than this doesn't decide anything, so the gate lets members out. */
 export const staleDoneMs = 15 * 60_000;
+/** How long check-out waits for the Chore log row, inside Core's 1500 ms for the whole hook. Slower counts as unknown. */
+export const liveDoneMs = 900;
 
 type KioskSettings = { enabled: number; dryRun: number; kioskNotice: number; gateMode: string };
-type Holding = { id: string; choreName: string; area: string | null; done: number; released: number; doneSyncedMs: number | null; logRow: number };
+type Holding = { id: string; choreName: string; area: string | null; done: number; released: number; doneSyncedMs: number | null; logRow: number; pageId: string | null };
 
 const settingsFor = (db: Database) =>
   db.prepare("SELECT enabled,dry_run AS dryRun,kiosk_notice AS kioskNotice,gate_mode AS gateMode FROM chores_settings WHERE installation_id=?").bind(installationId).first<KioskSettings>();
 
 /** The member's live chore today with its Done copy, whether they were released today, and when Done was last copied. */
 const holdingFor = (db: Database, date: string, memberId: string) =>
-  db.prepare(`SELECT a.id,a.chore_name AS choreName,c.area,a.done,a.notion_page_id IS NOT NULL AS logRow,
+  db.prepare(`SELECT a.id,a.chore_name AS choreName,c.area,a.done,a.notion_page_id IS NOT NULL AS logRow,a.notion_page_id AS pageId,
       EXISTS(SELECT 1 FROM chores_gate_events g WHERE g.installation_id=a.installation_id AND g.run_date=a.run_date AND g.member_id=a.member_id AND g.kind='released') AS released,
       (SELECT finished_ms FROM chores_sync s WHERE s.installation_id=a.installation_id AND s.stream='done') AS doneSyncedMs
     FROM chores_assignments a LEFT JOIN chores_catalog c ON c.installation_id=a.installation_id AND c.page_id=a.chore_page_id
@@ -34,6 +38,32 @@ export async function kioskCheckIn(context: KioskScanContext): Promise<KioskScan
   return { title: clip(`Your chore today: ${holding.choreName}`, 60), lines: holding.area ? [clip(`Area: ${holding.area}`, 80)] : [] };
 }
 
+// Core gives check-out a Notion reader from SDK 1.14.0. Chores still declares ^1.13.0, so on an older Core there is none
+// and check-out decides from the Done copy alone, as before.
+type Reader = { page(bindingId: string, pageId: string): Promise<unknown> };
+
+/**
+ * Whether the member's Chore log row is ticked Done in Notion now: true, false, or undefined when it can't be told in time
+ * (no reader on an older Core, no saved layout, a Notion error, a trashed row, or slower than liveDoneMs).
+ */
+async function doneInNotion(db: Database, notion: Reader | undefined, pageId: string | null): Promise<boolean | undefined> {
+  if (!notion || !pageId) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const read = (async () => {
+    const row = await db.prepare("SELECT schema_json AS schemaJson FROM chores_notion WHERE installation_id=?").bind(installationId).first<{ schemaJson: string | null }>();
+    const done = row?.schemaJson ? (JSON.parse(row.schemaJson) as Schema).log?.properties?.done : undefined;
+    if (!done) return undefined;
+    const page = await notion.page("log", pageId) as { in_trash?: unknown; archived?: unknown } | null;
+    if (page?.in_trash || page?.archived) return undefined;
+    const value = pageProperty(page, done)?.checkbox;
+    return typeof value === "boolean" ? value : undefined;
+  })();
+  read.catch(() => undefined);
+  try { return await Promise.race([read, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), liveDoneMs); })]); }
+  catch { return undefined; }
+  finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
 /**
  * Check-out: remind or refuse a member whose chore isn't Done, as the gate setting says. Anything that doesn't decide it
  * lets them out: the gate off, Chores off or in dry-run, no chore today, Done, released today, no Chore log row to tick yet
@@ -47,15 +77,22 @@ export async function kioskCheckOut(context: KioskScanContext, now = Date.now())
   if (!holding || holding.done === 1 || holding.released === 1 || holding.logRow !== 1) return { outcome: "allow" };
   if (holding.doneSyncedMs === null || holding.doneSyncedMs < now - staleDoneMs) return { outcome: "allow" };
   const block = settings.gateMode === "block";
+  // Before reminding or refusing, ask Notion: a chore ticked Done a moment ago lets them out now, with a thank-you on
+  // Goodbye (Core shows a check-out notice only with "warn"), and Done is copied here so the next scan needn't ask again.
+  const ticked = await doneInNotion(db, (context as { notion?: Reader }).notion, holding.pageId);
+  if (ticked === true) {
+    await db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND id=? AND dry_run=0").bind(now, installationId, holding.id).run();
+    return { outcome: "warn", notice: { title: "Chore done, thanks!", lines: [`${clip(holding.choreName, 66)} is ticked Done.`] } };
+  }
   // One row per member, day and kind: a repeat scan doesn't add another. Done is due to be copied again now: Core wakes the
-  // job after a warn or block, so a member who has just ticked Done gets out on their next scan, about a minute later.
+  // job after a warn or block, so Done is fresh even when Notion couldn't be asked in time.
   await db.batch([
     db.prepare("INSERT OR IGNORE INTO chores_gate_events(installation_id,id,run_date,member_id,assignment_id,kind,actor_user_id,created_ms) VALUES (?,?,?,?,?,?,NULL,?)")
       .bind(installationId, crypto.randomUUID(), context.localDate, context.memberId, holding.id, block ? "blocked" : "warned", now),
     db.prepare("UPDATE chores_sync SET next_due_ms=0 WHERE installation_id=? AND stream='done' AND phase='idle'").bind(installationId),
   ]);
-  // The chore name is what gets shortened, so the instruction after it always fits the 80-character line.
+  // The chore on its own line, which the kiosk shows as the notice's heading, then what to do.
   return block
-    ? { outcome: "block", notice: { title: "Finish your chore first", lines: [`${clip(holding.choreName, 24)}: tick it Done in Notion, or ask a coach to release you.`, "Just ticked it? Scan again in a minute."] } }
-    : { outcome: "warn", notice: { title: "Your chore isn't marked Done", lines: [`${clip(holding.choreName, 38)}: tick it Done in Notion before you leave.`] } };
+    ? { outcome: "block", notice: { title: "Finish your chore first", lines: [clip(holding.choreName, 80), "Tick it Done in Notion, or ask a coach to release you. Then scan again."] } }
+    : { outcome: "warn", notice: { title: "Your chore isn't marked Done", lines: [clip(holding.choreName, 80), "Tick it Done in Notion before you leave."] } };
 }
