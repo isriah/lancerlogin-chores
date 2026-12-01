@@ -1,6 +1,8 @@
 // Discord through Core's shared connection (`services.discord`): the channel list for settings, one channel's current name,
 // and the chores post with its reply. Chores keeps no Discord token. Every post names exactly the users it may ping.
 
+import { validNotionUrl } from "./notion.ts";
+
 export type DiscordClient = { readonly guildId: string; request<T = Record<string, unknown>>(path: string, init: RequestInit): Promise<{ readonly body: T }> };
 export type DiscordService = {
   ready(): Promise<boolean>;
@@ -60,7 +62,11 @@ export type ReplyChange = { readonly choreName: string; readonly replacement: Po
 /** Discord escapes: a name or chore can't add formatting, mentions or links. */
 const escape = (text: string) => text.replace(/[\\*_~`|>\[\]()<@#:]/g, (character) => `\\${character}`).replace(/\s+/g, " ").trim();
 const person = (item: PostPerson) => item.discordUserId && /^\d{17,20}$/.test(item.discordUserId) ? `<@${item.discordUserId}>` : escape(item.name);
-const chore = (name: string, url: string | null) => url && /^https:\/\/(www\.)?notion\.(so|site|com)\//.test(url) ? `[${escape(name)}](<${url}>)` : escape(name);
+/** A chore's Notion page as a link. Any Notion host counts: workspaces now get app.notion.com links. */
+const chore = (name: string, url: string | null) => {
+  const safe = validNotionUrl(url);
+  return safe && !/[<>\s]/.test(safe) ? `[${escape(name)}](<${safe}>)` : escape(name);
+};
 
 /** "Chores – Mon Nov 30" for a local date. */
 export function postTitle(date: string): string {
