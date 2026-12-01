@@ -456,7 +456,7 @@ test("kiosk: the check-in notice, Remind, Don't let them, Release, and every cas
   h.test.run("UPDATE chores_settings SET gate_mode='block'");
   const blocked = await kioskCheckOut(context(holder.memberId!), now);
   assert.equal(blocked.outcome, "block");
-  assert.match(blocked.outcome === "block" ? blocked.notice.lines[0]! : "", new RegExp(`^${holder.choreName}: tick it Done`));
+  assert.deepEqual(blocked.outcome === "block" ? blocked.notice.lines : [], [holder.choreName, "Tick it Done in Notion, or ask a coach to release you. Then scan again."]);
   await kioskCheckOut(context(holder.memberId!), now + 1000);
   assert.equal(h.test.rows("SELECT 1 FROM chores_gate_events WHERE kind='blocked'").length, 1);
   assert.equal(h.test.rows<{ due: number }>("SELECT next_due_ms AS due FROM chores_sync WHERE stream='done'")[0]!.due, 0, "Done is due to be copied again now");
@@ -480,11 +480,11 @@ test("kiosk: the check-in notice, Remind, Don't let them, Release, and every cas
   h.test.run("UPDATE chores_assignments SET notion_page_id=NULL,notion_state='failed' WHERE id=?", other.id);
   assert.deepEqual(await kioskCheckOut(context(other.memberId!), now), { outcome: "allow" }, "no Chore log row to tick");
   h.test.run("UPDATE chores_assignments SET notion_page_id=?,notion_state='created' WHERE id=?", page ?? "d1000000-0000-4000-8000-00000000abcd", other.id);
-  // A long chore name is shortened so the instruction still fits.
-  h.test.run("UPDATE chores_assignments SET chore_name='Sweep and mop the machine shop floor' WHERE id=?", other.id);
+  // A long chore name is shortened to fit its own 80-character line.
+  h.test.run("UPDATE chores_assignments SET chore_name=? WHERE id=?", "Sweep and mop ".repeat(8), other.id);
   const long = await kioskCheckOut(context(other.memberId!), now);
   assert.equal(long.outcome, "block");
-  assert.ok(long.outcome === "block" && long.notice.lines[0]!.endsWith("ask a coach to release you.") && long.notice.lines[0]!.length <= 80, long.outcome === "block" ? long.notice.lines[0] : "");
+  assert.ok(long.outcome === "block" && long.notice.lines[0]!.endsWith("…") && long.notice.lines[0]!.length === 80, long.outcome === "block" ? long.notice.lines[0] : "");
   h.test.run("UPDATE chores_sync SET finished_ms=? WHERE stream='done'", now - staleDoneMs - 1);
   assert.deepEqual(await kioskCheckOut(context(other.memberId!), now), { outcome: "allow" }, "stale Done copy");
   h.test.run("UPDATE chores_sync SET finished_ms=? WHERE stream='done'", now);
@@ -686,4 +686,49 @@ test("Reshuffle starts fresh: an earlier replacement's Reassigned row and Replac
   assert.ok(logRows(notion).every((row: any) => row.properties.Status.select.id === "stat-0"), "the Chore log shows only Assigned rows");
   const report = h.test.rows<{ status: string }>("SELECT status FROM chores_assignments WHERE retired_by IS NULL");
   assert.ok(report.every((row) => row.status === "assigned" || row.status === "unfilled"));
+}));
+
+test("kiosk: before reminding or refusing, check-out reads the Chore log row; Done there lets the member out at once", () => day(async (h, notion, today) => {
+  const { kioskCheckOut, liveDoneMs } = await import("../src/kiosk.ts");
+  await h.drain();
+  const holder = live(h, today).find((row) => row.status === "assigned" && row.memberId)!;
+  const pageId = h.test.rows<{ page: string }>("SELECT notion_page_id AS page FROM chores_assignments WHERE id=?", holder.id)[0]!.page;
+  let reads = 0;
+  const reader = { page: async (binding: string, id: string) => { reads++; return h.services().notion.page(binding, id); } };
+  const context = (extra: object = { notion: reader }) => ({ db: h.db as any, installationId: "primary", memberId: holder.memberId!, meeting: { id: "meeting-1", title: "Test build session", startsAt: `${today}T19:00:00.000Z`, endsAt: `${today}T22:00:00.000Z`, required: true }, occurredAt: new Date().toISOString(), localDate: today, timeZone: zone, ...extra });
+  const now = Date.now();
+  h.test.run("INSERT INTO chores_sync(installation_id,stream,phase,next_due_ms,finished_ms) VALUES ('primary','done','idle',0,?) ON CONFLICT(installation_id,stream) DO UPDATE SET finished_ms=excluded.finished_ms", now);
+  h.test.run("UPDATE chores_settings SET gate_mode='block'");
+
+  // Not ticked in Notion: refused, after one read.
+  assert.equal((await kioskCheckOut(context(), now)).outcome, "block");
+  assert.equal(reads, 1);
+  // Ticked a moment ago, before the Done copy ran: out on this scan, thanked, and Done copied here.
+  notion.pages.get(pageId).properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  assert.deepEqual(await kioskCheckOut(context(), now), { outcome: "warn", notice: { title: "Chore done, thanks!", lines: [`${holder.choreName} is ticked Done.`] } });
+  assert.deepEqual(h.test.rows("SELECT done,done_synced_ms AS synced FROM chores_assignments WHERE id=?", holder.id)[0], { done: 1, synced: now });
+  // Done is now known: the next scan lets them out without asking Notion.
+  assert.deepEqual(await kioskCheckOut(context(), now), { outcome: "allow" });
+  assert.equal(reads, 2);
+
+  // The same with Remind them.
+  h.test.run("UPDATE chores_assignments SET done=0 WHERE id=?", holder.id);
+  h.test.run("UPDATE chores_settings SET gate_mode='warn'");
+  assert.equal((await kioskCheckOut(context(), now)).notice?.title, "Chore done, thanks!");
+  notion.pages.get(pageId).properties.Done = { id: "done", type: "checkbox", checkbox: false };
+  h.test.run("UPDATE chores_assignments SET done=0 WHERE id=?", holder.id);
+  assert.equal((await kioskCheckOut(context(), now)).notice?.title, "Your chore isn't marked Done");
+
+  // Unknown counts as not Done, as before: no reader (an older Core), a failing read, or a slow one.
+  h.test.run("UPDATE chores_settings SET gate_mode='block'");
+  notion.pages.get(pageId).properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  assert.equal((await kioskCheckOut(context({}), now)).outcome, "block");
+  assert.equal((await kioskCheckOut(context({ notion: { page: async () => { throw new Error("Notion is down"); } } }), now)).outcome, "block");
+  const started = Date.now();
+  assert.equal((await kioskCheckOut(context({ notion: { page: () => new Promise(() => undefined) } }), now)).outcome, "block");
+  assert.ok(Date.now() - started < liveDoneMs + 400, "gives up after liveDoneMs");
+  // A trashed row doesn't count.
+  notion.pages.get(pageId).in_trash = true;
+  assert.equal((await kioskCheckOut(context(), now)).outcome, "block");
+  assert.equal(h.test.rows<{ done: number }>("SELECT done FROM chores_assignments WHERE id=?", holder.id)[0]!.done, 0);
 }));
