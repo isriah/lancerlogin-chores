@@ -110,7 +110,7 @@ export function weekText(week: Settings["weekMeetings"], enabled: boolean, timeZ
   return `This week, chores run for ${list}.${off}`;
 }
 
-export const kioskTip = "Done is copied from Notion every 5 minutes, and again within about a minute after the kiosk reminds or stops someone. When the copy is older than 15 minutes, or a kiosk is offline or replaying queued scans, or runs an older version, members check out as usual. Nothing shows at the kiosk while Chores is off or in dry-run.";
+export const kioskTip = "Before the kiosk reminds or stops someone, Chores checks their row in Notion, so a chore ticked Done a moment ago counts. Done is also copied from Notion every 5 minutes. When the copy is older than 15 minutes, or a kiosk is offline or replaying queued scans, or runs an older version, members check out as usual. Nothing shows at the kiosk while Chores is off or in dry-run.";
 export const noticeTip = "When a member who has a chore today checks in, the kiosk's welcome screen also shows the chore and its area.";
 export const warnTip = "The member checks out as usual, and the kiosk reminds them that their chore isn't marked Done.";
 export const blockTip = "The kiosk doesn't check the member out until their chore is marked Done. A coach can release them on Today's chores. A member who leaves anyway can contest the missed check-out.";

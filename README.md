@@ -55,7 +55,7 @@ Chores has no People database of its own. Core's people matching (**Settings > I
      - **Remind them** checks the member out and shows a reminder.
      - **Don't let them check out** refuses the check-out until the chore is Done in Notion, or a coach taps **Release** on Today's chores. A member who leaves anyway can contest the missed check-out.
 
-   Done is copied from Notion every 5 minutes, and again within about a minute after the kiosk reminds or stops someone, so a member who has just ticked Done gets out on their next scan. When that copy is older than 15 minutes, or a kiosk is offline, replaying queued scans or running an older version, members check out as usual.
+   Before the kiosk reminds or stops someone, Chores checks their Chore log row in Notion, so a member who has just ticked Done checks out on that scan (LancerLogin 2.1.0-beta.18 or later; on older versions they get out on their next scan, about a minute later). Done is also copied from Notion every 5 minutes. When that copy is older than 15 minutes, or a kiosk is offline, replaying queued scans or running an older version, members check out as usual.
 
 8. Choose **Preview chores** on the Chores card to see who would get which chore at today's required meeting, or the next one within a week, as if every expected member were checked in. It saves nothing, writes nothing to Notion and posts nothing to Discord; **Pick again** draws again. When the picks look right, turn **Chores is on** and choose **Save settings**.
 
