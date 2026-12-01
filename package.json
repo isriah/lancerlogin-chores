@@ -1,6 +1,6 @@
 {
   "name": "lancerlogin-module-chores",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "description": "Chores for LancerLogin Modular: rotating shop chores, recorded in Notion and announced in Discord.",
