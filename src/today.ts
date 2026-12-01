@@ -83,7 +83,7 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
   const day = given ?? await loadDay(db, now);
   const [runs, rows, people, connection, gates, events] = await Promise.all([
     db.prepare("SELECT pass,status,trigger,created_ms AS createdMs,skip_reason AS skipReason,shortfall,discord_state AS discordState,discord_message_id AS discordMessageId,updated_ms AS updatedMs FROM chores_runs WHERE installation_id=? AND run_date=? AND dry_run=0").bind(installationId, day.date).all<RunRow>(),
-    db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,done,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot,created_ms")
+    db.prepare("SELECT id,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,done,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND retired_by IS NULL ORDER BY chore_name COLLATE NOCASE,chore_page_id,slot,created_ms")
       .bind(installationId, day.date).all<AssignmentRow>(),
     listNotionPeopleAccounts(db as unknown as D1Database, installationId).catch(() => undefined),
     readConnection(db),
@@ -141,7 +141,8 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     const member = memberId ? day.roster.get(memberId) : undefined;
     return { name: member?.name ?? fallback ?? "", mention: Boolean(member?.discordUserId) };
   };
-  const firstPass = assignments.filter((row) => row.status === "assigned" || row.status === "unfilled" && !replaced.has(`${row.choreId}:${row.slot}`) || row.status === "reassigned");
+  // The assignment post as it went out: the rows the assignment pass made, whatever happened to them since.
+  const firstPass = assign ? assignments.filter((row) => row.createdMs === assign.createdMs) : [];
   const byChore = new Map<string, { choreName: string; url: string | null; people: { name: string; mention: boolean }[]; unfilled: number }>();
   for (const row of firstPass) {
     const line = byChore.get(row.choreId) ?? { choreName: row.choreName, url: urls.get(row.choreId) ?? null, people: [], unfilled: 0 };

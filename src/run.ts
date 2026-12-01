@@ -171,9 +171,9 @@ type Taker = { readonly memberId: string; readonly date: string; readonly dryRun
 const memberFree = "NOT EXISTS (SELECT 1 FROM chores_assignments h WHERE h.installation_id=? AND h.run_date=? AND h.dry_run=? AND h.member_id=? AND h.status IN ('assigned','replacement'))";
 
 /** A replacement row, inserted only while its member holds no live chore today and its slot is free. */
-const insertTaker = (db: Database, id: string, values: { date: string; dryRun: boolean; choreId: string; choreName: string; slot: number; memberId: string; memberName: string; now: number }) =>
+const insertTaker = (db: Database, id: string, values: { date: string; dryRun: boolean; choreId: string; choreName: string; slot: number; memberId: string; memberName: string; now: number; status?: "replacement" | "assigned" }) =>
   db.prepare(`INSERT INTO chores_assignments(installation_id,id,run_date,dry_run,chore_page_id,chore_name,slot,member_id,member_name,status,notion_state,created_ms,updated_ms)
-    SELECT ?,?,?,?,?,?,?,?,?,'replacement',?,?,? WHERE ${memberFree} AND NOT EXISTS (SELECT 1 FROM chores_assignments s WHERE s.installation_id=? AND s.run_date=? AND s.dry_run=? AND s.chore_page_id=? AND s.slot=? AND s.status IN ('assigned','replacement','unfilled'))`)
+    SELECT ?,?,?,?,?,?,?,?,?,'${values.status ?? "replacement"}',?,?,? WHERE ${memberFree} AND NOT EXISTS (SELECT 1 FROM chores_assignments s WHERE s.installation_id=? AND s.run_date=? AND s.dry_run=? AND s.chore_page_id=? AND s.slot=? AND s.status IN ('assigned','replacement','unfilled'))`)
     .bind(installationId, id, values.date, values.dryRun ? 1 : 0, values.choreId, values.choreName, values.slot, values.memberId, values.memberName, values.dryRun ? "skipped" : "pending", values.now, values.now,
       installationId, values.date, values.dryRun ? 1 : 0, values.memberId,
       installationId, values.date, values.dryRun ? 1 : 0, values.choreId, values.slot);
@@ -235,9 +235,11 @@ export type ReshuffleResult = { readonly ok: true; readonly changed: number; rea
 export const reshuffleDoneMs = 15 * 60_000;
 
 /**
- * Reshuffle chores: every chore not Done today goes to a member checked in now, preferring members without a chore (see
- * planReshuffle). Holders taken off are marked retired_by='reshuffle', so the job moves their Chore log rows to Notion's
- * trash; new holders are Replacement rows the job writes. With a channel and the day's post sent, an updated list is
+ * Reshuffle chores: every chore not Done today starts fresh with a member checked in now, preferring members without a
+ * chore (see planReshuffle). Everything Chores holds for those slots today goes: the holders and any earlier Reassigned
+ * rows. A row with a Chore log page is marked retired_by='reshuffle' until the job has moved the page to Notion's trash,
+ * then deleted; one without is deleted at once. New holders are plain Assigned rows the job writes, including a holder
+ * who drew their own slot again from a Replacement row. With a channel and the day's post sent, an updated list is
  * queued for Discord, which pings everyone whose chore changed. One D1 batch: every holder comes off before anyone is put
  * on, and a slot changed by someone else meanwhile is left as they made it. Today only: a week crew is not changed.
  */
@@ -255,31 +257,49 @@ export async function reshufflePass(db: Database, day: Day, actor: string, now: 
   if (rows.some((row) => row.notionPageId) && (doneSync?.finishedMs ?? 0) < now - reshuffleDoneMs) return { ok: false, code: "done_stale" };
   const plan = planReshuffle({ holdings: holdings(rows), present: day.present, eligible: day.eligible, assignedDays: days, seed: crypto.randomUUID(), kept });
   const byId = new Map(rows.map((row) => [row.id, row]));
-  // An unfilled slot nobody is left for stays as it is.
-  const moving = plan.filter((item) => item.outcome !== "kept").map((item) => ({ item, row: byId.get(item.assignmentId)! }))
-    .filter(({ item, row }) => item.replacement || row.status !== "unfilled");
-  const off: Statement[] = moving.map(({ row }) => row.status === "unfilled"
-    ? db.prepare("DELETE FROM chores_assignments WHERE installation_id=? AND id=? AND status='unfilled'").bind(installationId, row.id)
-    // As retire(): an unclear create stays uncertain until the day's log is read, then its row is trashed too.
-    : db.prepare("UPDATE chores_assignments SET status='reassigned',retired_by='reshuffle',notion_state=CASE WHEN notion_page_id IS NOT NULL THEN 'pending' WHEN notion_state='uncertain' THEN 'uncertain' ELSE 'skipped' END,updated_ms=? WHERE installation_id=? AND id=? AND status=? AND done=0")
-      .bind(now, installationId, row.id, row.status));
-  const on: Statement[] = moving.flatMap(({ item, row }) => [
-    ...(item.replacement ? [insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, now })] : []),
+  // Who takes each slot that changes. A slot whose holder drew it again stays, unless it was a Replacement row: that one
+  // is made again as Assigned. An unfilled slot nobody is left for stays as it is.
+  const moving = plan.flatMap((item) => {
+    const row = byId.get(item.assignmentId)!;
+    if (kept.has(row.id)) return [];
+    if (item.outcome === "kept") return row.status === "replacement" && row.memberId ? [{ row, taker: { memberId: row.memberId, name: row.memberName ?? "" } }] : [];
+    if (!item.replacement && row.status === "unfilled") return [];
+    return [{ row, taker: item.replacement }];
+  });
+  // Every slot not Done starts fresh: its earlier Reassigned rows go, whether or not its holder changes.
+  const fresh = rows.filter((row) => !kept.has(row.id));
+  const history: Statement[] = fresh.flatMap((row) => [
+    db.prepare("DELETE FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND chore_page_id=? AND slot=? AND status='reassigned' AND retired_by IS NULL AND done=0 AND notion_page_id IS NULL AND notion_state<>'uncertain'")
+      .bind(installationId, day.date, dryRun ? 1 : 0, row.choreId, row.slot),
+    db.prepare("UPDATE chores_assignments SET retired_by='reshuffle',notion_state=CASE WHEN notion_page_id IS NOT NULL THEN 'pending' ELSE notion_state END,updated_ms=? WHERE installation_id=? AND run_date=? AND dry_run=? AND chore_page_id=? AND slot=? AND status='reassigned' AND retired_by IS NULL AND done=0")
+      .bind(now, installationId, day.date, dryRun ? 1 : 0, row.choreId, row.slot),
+  ]);
+  const off: Statement[] = moving.flatMap(({ row }) => row.status === "unfilled"
+    ? [db.prepare("DELETE FROM chores_assignments WHERE installation_id=? AND id=? AND status='unfilled'").bind(installationId, row.id)]
+    : [
+      // No Chore log page and no create in flight: nothing to trash, so the row just goes.
+      db.prepare("DELETE FROM chores_assignments WHERE installation_id=? AND id=? AND status=? AND done=0 AND notion_page_id IS NULL AND notion_state<>'uncertain'").bind(installationId, row.id, row.status),
+      // As retire(): an unclear create stays uncertain until the day's log is read, then its page is trashed too.
+      db.prepare("UPDATE chores_assignments SET status='reassigned',retired_by='reshuffle',notion_state=CASE WHEN notion_page_id IS NOT NULL THEN 'pending' ELSE notion_state END,updated_ms=? WHERE installation_id=? AND id=? AND status=? AND done=0")
+        .bind(now, installationId, row.id, row.status),
+    ]);
+  const on: Statement[] = moving.flatMap(({ row, taker }) => [
+    ...(taker ? [insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: taker.memberId, memberName: taker.name, now, status: "assigned" })] : []),
     // Nobody left, or the taker got a chore by hand meanwhile: the slot is unfilled. Does nothing when the slot is held.
     insertUnfilledIfFree(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, now }),
   ]);
-  const statements = [...off, ...on, event(db, "pass.reshuffle", now, { actor, detail: { date: day.date, planned: moving.length, kept: kept.size } })];
+  const statements = [...history, ...off, ...on, event(db, "pass.reshuffle", now, { actor, detail: { date: day.date, planned: moving.length, kept: kept.size } })];
   // The updated list, when the day's post is out or still to go out (the list waits for it), unless one is already waiting:
   // that one reads the rows when it sends. A list being sent right now doesn't count, so these changes get their own.
   if (posts(day.settings)) statements.push(db.prepare(`INSERT INTO chores_events(installation_id,id,kind,actor_user_id,run_date,detail_json,created_ms) SELECT ?,?,'list.discord_pending',?,?,?,? WHERE EXISTS (SELECT 1 FROM chores_runs WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND discord_state IN ('pending','uncertain','sent'))
-    AND EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND (created_ms=? AND status='replacement' OR retired_by='reshuffle' AND updated_ms=?))
+    AND EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND created_ms=? AND status IN ('assigned','unfilled'))
     AND NOT EXISTS (SELECT 1 FROM chores_events WHERE installation_id=? AND kind='list.discord_pending' AND run_date=?)`)
-    .bind(installationId, crypto.randomUUID(), actor, day.date, JSON.stringify({ date: day.date }), now, installationId, day.date, installationId, day.date, now, now, installationId, day.date));
-  if (!moving.length) return { ok: true, changed: 0, unfilled: 0, kept: kept.size };
+    .bind(installationId, crypto.randomUUID(), actor, day.date, JSON.stringify({ date: day.date }), now, installationId, day.date, installationId, day.date, now, installationId, day.date));
+  if (!moving.length && !history.length) return { ok: true, changed: 0, unfilled: 0, kept: kept.size };
   try { await db.batch(statements); }
   catch { return { ok: false, code: "stale" }; }
   // What the batch did, not what was planned: a slot can fall back to unfilled when someone else got there first.
-  const made = await db.prepare("SELECT SUM(status='replacement') AS filled,SUM(status='unfilled') AS unfilled FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND created_ms=?")
+  const made = await db.prepare("SELECT SUM(status='assigned') AS filled,SUM(status='unfilled') AS unfilled FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND created_ms=?")
     .bind(installationId, day.date, dryRun ? 1 : 0, now).first<{ filled: number | null; unfilled: number | null }>();
   return { ok: true, changed: made?.filled ?? 0, unfilled: made?.unfilled ?? 0, kept: kept.size };
 }

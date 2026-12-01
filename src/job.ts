@@ -134,7 +134,7 @@ async function replacementMessage(db: Database, date: string, createdMs: number)
     db.prepare("SELECT chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND created_ms=? ORDER BY chore_name COLLATE NOCASE,slot").bind(installationId, date, createdMs).all<PostRow>(),
     // Whom each new row replaced: the latest holder of the same slot made before the pass. Matched by slot, not by when a
     // row was last touched, since Notion work rewrites updated_ms.
-    db.prepare("SELECT chore_page_id AS choreId,slot,member_name AS memberName,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND status='reassigned' AND created_ms<? ORDER BY created_ms").bind(installationId, date, createdMs).all<{ choreId: string; slot: number; memberName: string | null; createdMs: number }>(),
+    db.prepare("SELECT chore_page_id AS choreId,slot,member_name AS memberName,created_ms AS createdMs FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND status='reassigned' AND retired_by IS NULL AND created_ms<? ORDER BY created_ms").bind(installationId, date, createdMs).all<{ choreId: string; slot: number; memberName: string | null; createdMs: number }>(),
     people(db, date),
   ]);
   const replaced = new Map<string, string>();
@@ -378,10 +378,12 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
         if (work.notionPageId && work.retiredBy === "reshuffle") {
           const page = await client.logPage(work.notionPageId);
           if (pageProperty(page, schema.log.properties.done)?.checkbox === true) {
-            await db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=?,notion_state='created',last_error=NULL,updated_ms=? WHERE installation_id=? AND id=? AND status='reassigned'").bind(now, now, installationId, work.id).run();
+            await db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=?,notion_state='created',retired_by=NULL,last_error=NULL,updated_ms=? WHERE installation_id=? AND id=? AND status='reassigned'").bind(now, now, installationId, work.id).run();
             return "worked";
           }
           await client.trashLogPage(work.notionPageId);
+          await db.prepare("DELETE FROM chores_assignments WHERE installation_id=? AND id=? AND status='reassigned' AND retired_by='reshuffle'").bind(installationId, work.id).run();
+          return "worked";
         } else if (work.notionPageId) await client.updateLogRow(schema, work.notionPageId, { [schema.log.properties.status.id]: statusValue(schema, "Reassigned (not checked in)") });
       }
       catch (error) { await notionError(db, connection, error, now, { id: work.id, create: false }); return "idle"; }
