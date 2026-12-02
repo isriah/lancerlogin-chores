@@ -4,6 +4,14 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## Unreleased
+
+Migration 0008 adds `chores_assignments.missed`; backup version 5.
+
+### Added
+
+- After its day, a chore whose Done is still empty says **Missed** in the Chore log, so Notion views stop showing it as open. Ticking Done later still counts, and Chores puts the Status back to Assigned or Replacement. Chores marks the last 30 days once the Chore log's Status column has a Missed option; until an Admin adds it in Settings > Chores, nothing else changes and Today's chores says so.
+
 ## [1.5.0] - 2026-12-01
 
 Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`); the live Notion check needs Core 2.1.0-beta.18 or later (module SDK 1.14.0). [Release notes](docs/releases/v1.5.0.md). No migration; backup version 5.

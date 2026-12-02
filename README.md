@@ -32,7 +32,7 @@ Core's Notion connection needs these of Notion's five capabilities: **Read conte
 Each database needs the columns below, of these types. They can have any names: when you choose each database, Core's table matches them to your columns, guesses from names like these, and can create a missing column or Status option for you (LancerLogin Core 2.1.0-beta.16 or later). Other columns, such as a formula for the exit TV, are allowed and never written.
 
 - **Chores:** Name (title), Area (select), Active (checkbox), People needed (number), Days (multi-select), Notes (rich text).
-- **Chore log:** Name (title), Date (date), Chore (relation to the Chores database), Person (people), Status (select with options for Assigned, Replacement and Reassigned (not checked in)), Done (checkbox, ticked by members, never written by Chores), Assigned by (rich text).
+- **Chore log:** Name (title), Date (date), Chore (relation to the Chores database), Person (people), Status (select with options for Assigned, Replacement, Reassigned (not checked in) and Missed), Done (checkbox, ticked by members, never written by Chores), Assigned by (rich text).
 
 ### People
 
@@ -74,6 +74,7 @@ The roster includes minors. Chores sends Notion only chore, date, person and sta
 - **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's log.
 - **Members without a Notion match are still assigned**, with Person left empty; Today's chores lists them.
 - **Post updated list** on Today's chores replies to the day's post with the chores as they stand after replacements and reassignments. It pings only members whose chore no earlier post or reply announced that day.
+- **Missed chores:** after its day, a chore whose Done is still empty says Missed in the Chore log, within 5 minutes of local midnight. Ticking Done later still counts as credit, and Chores puts the Status back to Assigned or Replacement within 5 minutes. Only the last 30 days are marked; a row deleted from the log is skipped. Installations verified before 1.6.0 need the Missed option added to the Status column (Settings > Chores) first.
 - **Reshuffle chores** on Today's chores gives every chore not yet Done to members checked in now, members without a chore first. Those chores start fresh: their Chore log rows, including earlier Reassigned ones, go to Notion's trash, everyone picked is Assigned, and Discord gets the updated list. Today only: a week crew isn't changed.
 
 ## Development

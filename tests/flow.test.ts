@@ -732,3 +732,65 @@ test("kiosk: before reminding or refusing, check-out reads the Chore log row; Do
   assert.equal((await kioskCheckOut(context(), now)).outcome, "block");
   assert.equal(h.test.rows<{ done: number }>("SELECT done FROM chores_assignments WHERE id=?", holder.id)[0]!.done, 0);
 }));
+
+test("Missed: after its day an unticked chore says Missed in the Chore log, and a late tick puts it back", () => day(async (h, notion, today) => {
+  await h.drain();
+  const yesterday = (() => { const at = new Date(`${today}T12:00:00Z`); at.setUTCDate(at.getUTCDate() - 1); return at.toISOString().slice(0, 10); })();
+  const rows = live(h, today);
+  const [ticked, missed, deleted, old] = rows;
+  const status = (row: { id: string }) => notion.pages.get(h.test.rows<{ page: string }>("SELECT notion_page_id AS page FROM chores_assignments WHERE id=?", row.id)[0]!.page)?.properties.Status.select.id;
+  const missedState = (row: { id: string }) => h.test.rows<{ missed: string | null }>("SELECT missed FROM chores_assignments WHERE id=?", row.id)[0]!.missed;
+
+  // Today's chores are never marked, Done or not.
+  assert.equal(await h.drain(), 0);
+  assert.ok(rows.every((row) => status(row) === "stat-0" && missedState(row) === null));
+
+  // The day ends: the ticked chore stays Assigned, the others say Missed; one deleted in Notion fails alone, and a chore
+  // older than 30 days is left as it is.
+  h.test.run("UPDATE chores_assignments SET run_date=?", yesterday);
+  h.test.run("UPDATE chores_assignments SET done=1 WHERE id=?", ticked!.id);
+  h.test.run("UPDATE chores_assignments SET run_date='2000-01-01' WHERE id=?", old!.id);
+  notion.pages.delete(live(h, yesterday).find((row) => row.id === deleted!.id)!.notionPageId!);
+  // The missing row ends each run's Missed work and is given up on its third try, in a later run.
+  await h.drain();
+  assert.equal(missedState(deleted!), null);
+  await h.drain();
+  await h.drain();
+  await h.drain();
+  assert.equal(status(ticked!), "stat-0");
+  assert.equal(missedState(ticked!), null);
+  assert.equal(status(missed!), "stat-3", "Missed");
+  assert.equal(missedState(missed!), "marked");
+  assert.equal(missedState(deleted!), "failed");
+  assert.equal(h.test.rows<{ code: string | null }>("SELECT rejection_code AS code FROM chores_notion")[0]!.code, null, "one deleted row doesn't stop Chores");
+  assert.equal(status(old!), "stat-0");
+  assert.equal(missedState(old!), null);
+  assert.equal(await h.drain(), 0, "nothing is written twice");
+
+  // Ticked late: Done is copied, credit counts, and Status goes back to what it was.
+  const page = notion.pages.get(h.test.rows<{ page: string }>("SELECT notion_page_id AS page FROM chores_assignments WHERE id=?", missed!.id)[0]!.page);
+  page.properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  page.last_edited_time = new Date(Date.now() + 1000).toISOString();
+  for (let index = 0; index < 8 && await step(h.db, h.services() as any, Date.now() + 11 * 60_000) === "worked"; index++);
+  assert.equal(h.test.rows<{ done: number }>("SELECT done FROM chores_assignments WHERE id=?", missed!.id)[0]!.done, 1);
+  assert.equal(status(missed!), "stat-0");
+  assert.equal(missedState(missed!), null);
+}));
+
+test("Missed: verified before 1.6.0, nothing is marked until the Status column has a Missed option, and Admins are told", () => day(async (h, notion, today) => {
+  await h.drain();
+  const schema = JSON.parse(h.test.rows<{ json: string }>("SELECT schema_json AS json FROM chores_notion")[0]!.json);
+  schema.log.properties.status.options = schema.log.properties.status.options.filter((option: { name: string }) => option.name !== "Missed");
+  h.test.run("UPDATE chores_notion SET schema_json=?", JSON.stringify(schema));
+  h.test.run("UPDATE chores_assignments SET run_date=date(?, '-1 day')", today);
+  assert.equal(await h.drain(), 0);
+  assert.ok(logRows(notion).every((row: any) => row.properties.Status.select.id === "stat-0"));
+  assert.equal((await h.admin("GET", "/today", undefined, "operator")).body.missedOptionMissing, true);
+  const setup = await h.setup("GET", "/status");
+  assert.equal(setup.body.problem, "missed_option_missing");
+  // Verifying again picks the option up, and the past day is marked.
+  assert.equal((await h.setup("POST", "/verify", {})).status, 200);
+  assert.equal((await h.admin("GET", "/today", undefined, "operator")).body.missedOptionMissing, false);
+  await h.drain();
+  assert.ok(logRows(notion).every((row: any) => row.properties.Status.select.id === "stat-3"));
+}));

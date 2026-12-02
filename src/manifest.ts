@@ -32,7 +32,7 @@ const manifest = {
         { id: "chore", label: "Chore", types: ["relation"], required: true, help: "Must relate to the Chores database", relatesTo: "chores" },
         { id: "person", label: "Person", types: ["people"], required: true, help: "Who is assigned", aliases: ["Assignee", "Member", "Who"] },
         { id: "status", label: "Status", types: ["select"], required: true, help: "Chores writes the options below", options: [
-          { id: "assigned", label: "Assigned" }, { id: "replacement", label: "Replacement" }, { id: "reassigned", label: "Reassigned (not checked in)", aliases: ["Reassigned"] },
+          { id: "assigned", label: "Assigned" }, { id: "replacement", label: "Replacement" }, { id: "reassigned", label: "Reassigned (not checked in)", aliases: ["Reassigned"] }, { id: "missed", label: "Missed", aliases: ["Not done", "Missed chore"] },
         ] },
         { id: "done", label: "Done", types: ["checkbox"], required: true, help: "Members tick it in Notion; Chores only reads it", aliases: ["Completed", "Finished"] },
         { id: "assignedBy", label: "Assigned by", types: ["rich_text"], required: true, help: "Who or what made the assignment" },

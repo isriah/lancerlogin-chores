@@ -38,7 +38,7 @@ export type SourceSchema<Field extends string> = {
 const declaredColumns = (binding: BindingId) => (manifest.notion.bindings.find((item) => item.id === binding)!.columns ?? []) as readonly { readonly id: string; readonly label: string; readonly options?: readonly { readonly id: string; readonly label: string }[] }[];
 export const choresFields = ["name", "area", "active", "peopleNeeded", "days", "notes"] as const;
 export const logFields = ["name", "date", "chore", "person", "status", "done", "assignedBy"] as const;
-export const logStatuses = ["Assigned", "Replacement", "Reassigned (not checked in)"] as const;
+export const logStatuses = ["Assigned", "Replacement", "Reassigned (not checked in)", "Missed"] as const;
 
 export type ChoresField = (typeof choresFields)[number];
 export type LogField = (typeof logFields)[number];

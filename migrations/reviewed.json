@@ -26,5 +26,9 @@
   {
     "name": "0007_reshuffle_marker.sql",
     "sha256": "1209b16ca5dc43325bd17877616ede02ba6c56dc92efe067ca59640f9fed9f58"
+  },
+  {
+    "name": "0008_missed_status.sql",
+    "sha256": "00a8528933585045b80ba6e65be377160c35d2961baf43d2920d5f0a999d4de5"
   }
 ]

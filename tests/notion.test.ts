@@ -51,7 +51,7 @@ test("a problem Core reports stops the read and names the binding: a retyped col
     await assert.rejects(bound().client.readSchema(), (error: AppError & { field?: string }) => error.code === "schema" && error.field === field && pattern.test(error.message));
   });
   await refused((notion) => { notion.sources.get(ids.choresSource).properties["People needed"] = { id: "pndd", type: "rich_text", rich_text: {} }; }, "chores", /Chores database: People needed/);
-  await refused((notion) => { notion.sources.get(ids.logSource).properties.Status.select.options.pop(); }, "log", /Chore log: Status: option_unmatched \(reassigned\)/);
+  await refused((notion) => { notion.sources.get(ids.logSource).properties.Status.select.options.pop(); }, "log", /Chore log: Status: option_unmatched \(missed\)/);
   await refused((notion) => { notion.sources.get(ids.logSource).properties.Chore.relation.data_source_id = ids.otherSource; }, "log", /Chore: relation/);
   await withNotion(async () => {
     const { core, client } = bound(); core.state.bindings.delete("log");
