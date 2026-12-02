@@ -751,6 +751,11 @@ test("Missed: after its day an unticked chore says Missed in the Chore log, and 
   h.test.run("UPDATE chores_assignments SET done=1 WHERE id=?", ticked!.id);
   h.test.run("UPDATE chores_assignments SET run_date='2000-01-01' WHERE id=?", old!.id);
   notion.pages.delete(live(h, yesterday).find((row) => row.id === deleted!.id)!.notionPageId!);
+  // The missing row ends each run's Missed work and is given up on its third try, in a later run.
+  await h.drain();
+  assert.equal(missedState(deleted!), null);
+  await h.drain();
+  await h.drain();
   await h.drain();
   assert.equal(status(ticked!), "stat-0");
   assert.equal(missedState(ticked!), null);
