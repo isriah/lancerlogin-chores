@@ -89,7 +89,7 @@ export async function step(db: Database, services: JobServices, now: number): Pr
   if (!notionOk) return "idle";
   if (await notionStep(db, services, schema!, connection, date, now) === "worked") return "worked";
   if (await catalogStep(db, services, schema!, connection, now, false) === "worked") return "worked";
-  // Missed last: the Done copy is fresh before a row is marked, and marking a backlog never holds the copy up.
+  // Missed last, so marking a backlog never holds the Done copy up.
   if (await doneStep(db, services, schema!, connection, date, now) === "worked") return "worked";
   return missedStep(db, services, schema!, connection, date, now);
 }
@@ -421,7 +421,7 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
 /** How far back past days are marked Missed: the same 30 days the Done copy reads, so a late tick is always seen. */
 const missedDays = 30;
 
-/** A row Notion can't find is given up after this many tries, each in a later run. */
+/** A row Notion keeps refusing is given up after this many tries, each in a later run. */
 const missedTries = 3;
 
 /**
@@ -435,7 +435,7 @@ async function missedStep(db: Database, services: JobServices, schema: Schema, c
   if (!hasStatus(schema, "Missed")) return "idle";
   const row = await db.prepare(`SELECT id,status,notion_page_id AS pageId,missed,missed_attempts AS attempts FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='created' AND notion_page_id IS NOT NULL
     AND status IN ('assigned','replacement') AND retired_by IS NULL AND (done=1 AND missed='marked' OR done=0 AND missed IS NULL AND run_date<? AND run_date>=?)
-    ORDER BY done DESC,run_date,created_ms LIMIT 1`).bind(installationId, date, addDays(date, -missedDays)).first<{ id: string; status: string; pageId: string; missed: string | null; attempts: number }>();
+    ORDER BY missed_attempts,done DESC,run_date,created_ms LIMIT 1`).bind(installationId, date, addDays(date, -missedDays)).first<{ id: string; status: string; pageId: string; missed: string | null; attempts: number }>();
   if (!row) return "idle";
   const restore = row.missed === "marked";
   const client = new ChoresNotion(services.notion);
@@ -445,22 +445,28 @@ async function missedStep(db: Database, services: JobServices, schema: Schema, c
     const known = failure(error);
     if (!known) throw error;
     const giveUp = () => db.prepare("UPDATE chores_assignments SET missed='failed',last_error=?,updated_ms=? WHERE installation_id=? AND id=?").bind(known.code, now, installationId, row.id).run();
-    if (known.code === "notion_404") {
-      // Most likely one old row someone deleted: counted against that row only, across runs. A Chore log no longer shared is
-      // noticed by the Done copy's read, which records the refusal and stops this step, well before a row runs out of tries.
-      if (row.attempts + 1 >= missedTries) await giveUp();
-      else await db.prepare("UPDATE chores_assignments SET missed_attempts=missed_attempts+1,last_error=?,updated_ms=? WHERE installation_id=? AND id=?").bind(known.code, now, installationId, row.id).run();
+    const count = () => db.prepare("UPDATE chores_assignments SET missed_attempts=missed_attempts+1,last_error=?,updated_ms=? WHERE installation_id=? AND id=?").bind(known.code, now, installationId, row.id).run();
+    if (known.uncertain || /^notion_(401|403|409|429|5\d\d)$/.test(known.code) || transientCodes.includes(known.code)) {
+      // Busy, unclear, or the whole connection: nothing about this row. Try again later.
+      await notionError(db, connection, error, now);
     } else if (known.code === "notion_400") {
-      // A row in the trash can't be edited: give it up. Otherwise (a Status option deleted in Notion) try again later.
+      // A row in the trash can't be edited: give it up. Otherwise (a Status option deleted in Notion, say) count it, so
+      // other rows go first, and keep trying.
       const page = await client.logPage(row.pageId).catch(() => undefined) as { in_trash?: boolean; archived?: boolean } | undefined;
-      if (page?.in_trash || page?.archived) await giveUp();
-    } else await notionError(db, connection, error, now);
+      await (page?.in_trash || page?.archived ? giveUp() : count());
+    } else if (row.attempts + 1 >= missedTries) await giveUp();
+    // Anything else is about this row (deleted, or moved out of the Chore log): counted, so other rows go first. A Chore
+    // log no longer shared is noticed by the Done copy's read, which records the refusal and stops this step first.
+    else await count();
     return "idle";
   }
   // What Notion now shows, whatever Done is meanwhile: the next unit writes the other way if Done changed.
   await db.prepare("UPDATE chores_assignments SET missed=?,missed_attempts=0,last_error=NULL,updated_ms=? WHERE installation_id=? AND id=?").bind(restore ? null : "marked", now, installationId, row.id).run();
   return "worked";
 }
+
+/** Failures that say nothing about one row: Core's own connection state and its rate limits. */
+const transientCodes = ["delivery_paused", "notion_call_limit", "notion_not_configured", "notion_disabled", "notion_unreadable", "notion_unbound"];
 
 /** Whether the Chore log's Status has this option, as Chores last verified it. */
 export const hasStatus = (schema: Schema | undefined, name: string) => Boolean(schema?.log?.properties?.status?.options?.some((option) => option.name === name));
