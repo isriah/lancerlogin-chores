@@ -8,6 +8,7 @@ import { audit, installationId, json, object, refuse, type Database, type Statem
 import { localDate, timeZone } from "./time.ts";
 import { previewRoute } from "./preview.ts";
 import { todayRoute, upcomingMeeting, weekMeetings } from "./today.ts";
+import { refreshCatalog, type JobServices } from "./job.ts";
 
 export type Period = "week" | "day";
 /** When the passes run: at fixed times of day, or at offsets from the day's first required meeting. */
@@ -34,7 +35,10 @@ export type SettingsView = Settings & {
   readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
   /** The rest of this week's meeting days, today included, for the Schedule card's preview. `null` when Attendance is unavailable. */
   readonly weekMeetings: readonly { readonly date: string; readonly title: string; readonly startsAt: string }[] | null;
+  /** The last read of the Chores database from Notion: when it finished, whether it failed, and how many chores are active. */
+  readonly catalog: CatalogView;
 };
+export type CatalogView = { readonly readMs: number | null; readonly failed: boolean; readonly activeChores: number };
 
 export const defaultSettingsSql = "INSERT OR IGNORE INTO chores_settings(installation_id,dry_run,updated_ms) VALUES (?,0,?)";
 const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -70,8 +74,16 @@ export async function readSettings(db: Database, now: number): Promise<Settings>
 export async function settingsView(db: Database, now: number): Promise<SettingsView> {
   const [settings, zone, starts] = await Promise.all([readSettings(db, now), timeZone(db), seasonStart(db)]);
   const date = localDate(now, zone);
-  const [next, week] = await Promise.all([upcomingMeeting(db, now, date).catch(() => null), weekMeetings(db, date).catch(() => null)]);
-  return { ...settings, reportingStartDate: starts, timeZone: zone, nextMeeting: next, weekMeetings: week };
+  const [next, week, catalog] = await Promise.all([upcomingMeeting(db, now, date).catch(() => null), weekMeetings(db, date).catch(() => null), catalogView(db)]);
+  return { ...settings, reportingStartDate: starts, timeZone: zone, nextMeeting: next, weekMeetings: week, catalog };
+}
+
+export async function catalogView(db: Database): Promise<CatalogView> {
+  const [sync, active] = await Promise.all([
+    db.prepare("SELECT finished_ms AS finishedMs,last_error AS lastError FROM chores_sync WHERE installation_id=? AND stream='catalog'").bind(installationId).first<{ finishedMs: number | null; lastError: string | null }>(),
+    db.prepare("SELECT COUNT(*) AS count FROM chores_catalog WHERE installation_id=? AND active=1").bind(installationId).first<{ count: number }>(),
+  ]);
+  return { readMs: sync?.finishedMs ?? null, failed: Boolean(sync?.lastError), activeChores: Number(active?.count ?? 0) };
 }
 
 /** Attendance's reporting start date: where "this season" starts for fair picking and the Chores reports. */
@@ -179,6 +191,13 @@ export async function adminRoute(context: AdminRouteContext): Promise<Response |
     return method === "GET" ? json(await settingsView(db, now)) : saveSettings(context, db, userId, now);
   }
   if (path === "/preview") return previewRoute(context);
+  if (path === "/catalog/refresh" && method === "POST") {
+    // Admin only, and a read of Notion: nothing in Notion changes and nothing is audited.
+    await requireAdmin(context);
+    const result = await refreshCatalog(db, context.services as unknown as JobServices, now);
+    if (result === "not_connected") return refuse(409, "notion_not_ready", "Chores isn't connected to the Chores database yet. Finish Notion setup on this page first.");
+    return json({ result, catalog: await catalogView(db) });
+  }
   if (path === "/labels" && method === "GET") {
     await requireAdmin(context);
     return json({ labels: await listLabels(db as unknown as D1Database, installationId) });

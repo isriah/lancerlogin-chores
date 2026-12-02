@@ -8,7 +8,7 @@ import {
 
 const settings = (overrides: Partial<Settings> = {}): Settings => ({
   enabled: true, revision: 7, assignTime: "15:00", reassignTime: "15:30", period: "week", discordChannelId: null,
-  scheduleMode: "fixed", assignOffsetMinutes: -30, reassignOffsetMinutes: 30, nextMeeting: null, weekMeetings: [], kioskNotice: true, gateMode: "off",
+  scheduleMode: "fixed", assignOffsetMinutes: -30, reassignOffsetMinutes: 30, nextMeeting: null, weekMeetings: [], catalog: { readMs: null, failed: false, activeChores: 0 }, kioskNotice: true, gateMode: "off",
   excludedLabelIds: ["l-exempt"], teamLabelIds: ["l-cad"], pairTeams: true, reportingStartDate: "2026-09-07", timeZone: "America/Los_Angeles", ...overrides,
 });
 const labels: Label[] = [
@@ -115,4 +115,15 @@ test("the Schedule card previews this week's meeting days in the installation's 
   assert.equal(weekText(week.slice(0, 1), false, zone), "This week, chores run for Tue, Dec 1 (Test build session, 4:00 PM). Chores is off, so none of them get chores until it's switched on.");
   assert.equal(weekText([], true, zone), "No required meetings are left this week, so no chores run until next week.");
   assert.equal(weekText(null, true, zone), "Attendance is unavailable, so this week's meetings can't be shown.");
+});
+
+test("the Chores card says when the Chores database was last read, and what Refresh from Notion found", async () => {
+  const { catalogText, refreshText } = await import("../src/dashboard/chores-settings-model.ts");
+  const now = Date.UTC(2026, 11, 2, 18);
+  assert.equal(catalogText({ readMs: null, failed: false, activeChores: 0 }, now), "The Chores database hasn't been read from Notion yet.");
+  assert.equal(catalogText({ readMs: now - 2 * 3_600_000, failed: false, activeChores: 9 }, now), "Chores database read 2 hours ago · 9 active chores. Only chores with Active ticked are used.");
+  assert.equal(catalogText({ readMs: now - 20_000, failed: false, activeChores: 1 }, now), "Chores database read just now · 1 active chore. Only chores with Active ticked are used.");
+  assert.equal(catalogText({ readMs: now - 5 * 60_000, failed: true, activeChores: 9 }, now), "Chores couldn't read the Chores database from Notion 5 minutes ago. It tries again every 15 minutes.");
+  assert.equal(refreshText({ result: "read", catalog: { readMs: now, failed: false, activeChores: 10 } }).text, "Chore list refreshed: 10 active chores.");
+  assert.equal(refreshText({ result: "failed", catalog: { readMs: now, failed: true, activeChores: 9 } }).tone, "error");
 });

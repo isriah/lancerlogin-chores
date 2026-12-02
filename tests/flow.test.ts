@@ -206,8 +206,9 @@ test("Preview chores picks for today's meeting as if every expected member were 
   assert.equal(new Set(picked).size, picked.length, "one chore per member");
   assert.ok(!picked.includes(exempt.id));
   assert.ok(slots.filter((slot: any) => slot.memberId).every((slot: any) => slot.teams.includes("Test Build")));
-  assert.deepEqual(preview.excluded, [{ name: `${exempt.firstName} ${exempt.lastName}`, labels: ["Test Chores exempt"] }]);
-  assert.equal(preview.unpicked.length, members.length - 1 - picked.length, "everyone else expected is named as getting no chore");
+  // Only the picked are named: members without a chore aren't sent to the page at all.
+  assert.deepEqual([preview.excluded, preview.unpicked], [undefined, undefined]);
+  assert.ok(!JSON.stringify(preview).includes(exempt.lastName));
   // Members not checked in are picked too: presence plays no part.
   attendance.present = {};
   assert.equal((await h.admin("POST", "/preview", {})).body.chores.flatMap((chore: any) => chore.slots).filter((slot: any) => slot.memberId).length, picked.length);
@@ -793,4 +794,18 @@ test("Missed: verified before 1.6.0, nothing is marked until the Status column h
   assert.equal((await h.admin("GET", "/today", undefined, "operator")).body.missedOptionMissing, false);
   await h.drain();
   assert.ok(logRows(notion).every((row: any) => row.properties.Status.select.id === "stat-3"));
+}));
+
+test("Refresh from Notion reads the Chores database at once, so a chore just switched Active is used straight away", () => day(async (h, notion) => {
+  await h.drain();
+  const before = (await h.admin("GET", "/settings")).body.catalog;
+  assert.equal(before.activeChores, 3);
+  assert.equal(before.failed, false);
+  notion.rows.get(ids.choresSource)!.find((row: any) => row.id === "d0000000-0000-4000-8000-000000000004").properties.Active.checkbox = true;
+  assert.equal(h.test.rows("SELECT 1 FROM chores_catalog WHERE active=1").length, 3, "the job's copy waits for its next read");
+  const reply = await h.admin("POST", "/catalog/refresh", {});
+  assert.equal(reply.status, 200);
+  assert.deepEqual([reply.body.result, reply.body.catalog.activeChores, reply.body.catalog.failed], ["read", 4, false]);
+  assert.equal((await h.admin("GET", "/settings")).body.catalog.activeChores, 4);
+  assert.equal((await h.admin("GET", "/catalog/refresh")).status === 200, false, "POST only");
 }));

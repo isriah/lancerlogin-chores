@@ -491,6 +491,21 @@ export function daysMask(names: readonly string[]): number {
   return mask;
 }
 
+/** Refresh from Notion on Settings > Chores: one full sweep of the Chores database now, up to `refreshPages` pages, so a
+ * chore just added or switched Active shows at once. "unfinished" means a sweep longer than that, which the job finishes. */
+export const refreshPages = 5;
+export async function refreshCatalog(db: Database, services: JobServices, now: number): Promise<"read" | "unfinished" | "failed" | "not_connected"> {
+  const connection = await readConnection(db);
+  const schema = parseSchema(connection);
+  if (!schema || connection?.rejectionCode) return "not_connected";
+  for (let page = 0; page < refreshPages; page++) {
+    // Forced on the first page: it starts a sweep, or carries on the job's own when one is part way through.
+    if (await catalogStep(db, services, schema, connection, now, page === 0) !== "worked") return "failed";
+    if ((await readSync(db, "catalog"))?.phase !== "read") return "read";
+  }
+  return "unfinished";
+}
+
 /** One page of the Chores database into the catalogue copy. A finished sweep marks chores it no longer saw inactive. */
 async function catalogStep(db: Database, services: JobServices, schema: Schema, connection: ConnectionRow | null, now: number, force: boolean): Promise<Unit> {
   const sync = await readSync(db, "catalog");

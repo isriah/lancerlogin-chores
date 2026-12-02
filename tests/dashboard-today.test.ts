@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   assignmentLine, catalogueSummary, gatePill, channelText, choreLogLine, clockText, crewText, discordLine, groupAssignments, listBlock, listIntro, nextMeetingText,
   notCheckedIn, optionLabel, personCell, previewBlocks, previewStatus, replacementLine, rowAction, runPill, safeUrl, summaryTiles,
-  timeRange, todayStage, unmatchedText, type Assignment, type Pass, type Preview, type Today,
+  todayStage, unmatchedText, type Assignment, type Pass, type Preview, type Today,
 } from "../src/dashboard/chores-today-model.ts";
 
 const zone = "America/Los_Angeles";
@@ -31,12 +31,10 @@ const today = (overrides: Partial<Today> = {}): Today => ({
   notionProblem: null, canRunAssign: true, canRunReassign: false, listPost: null, listPreview: null, canPostList: false, canReshuffle: false, reshuffle: { notDone: 0, done: 0, free: 0 }, ...overrides,
 });
 
-test("times read as the installation's clock: HH:MM settings, timestamps and meeting ranges", () => {
+test("times read as the installation's clock: HH:MM settings, and timestamps", () => {
   assert.equal(clockText("15:00"), "3:00 PM");
   assert.equal(clockText("00:05"), "12:05 AM");
   assert.equal(clockText("12:30"), "12:30 PM");
-  assert.equal(timeRange("2026-11-30T22:00:00.000Z", "2026-12-01T01:00:00.000Z", zone), "2:00 to 5:00 PM");
-  assert.equal(timeRange("11:00", "13:00", zone), "11:00 AM to 1:00 PM");
 });
 
 test("the page moves from before, to assigned, to after the replacement, and shows no run on a day without a meeting", () => {
