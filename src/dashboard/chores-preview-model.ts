@@ -11,12 +11,9 @@ export type Preview = {
   readonly pairTeams: boolean;
   readonly expected: number;
   readonly chores: readonly PreviewChore[];
-  readonly excluded: readonly { readonly name: string; readonly labels: readonly string[] }[];
-  readonly unpicked: readonly string[];
 };
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
-const list = (items: readonly string[]) => items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 const shortDay = (date: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(new Date(`${date}T12:00:00Z`));
 
 /** The line under the title: which meeting, how many members, and that nothing is saved. */
@@ -62,20 +59,3 @@ export const showTeams = (preview: Preview, chore: PreviewChore) => preview.pair
 
 /** Whether any team tag shows, so the note about them appears only when there is one to explain. */
 export const hasTeamTags = (preview: Preview) => preview.chores.some((chore) => showTeams(preview, chore) && chore.slots.some((slot) => slot.teams.length));
-
-/** Who wasn't picked and why, or undefined when everyone expected got a chore. */
-export function notPickedText(preview: Preview): string | undefined {
-  const parts: string[] = [];
-  const byLabels = new Map<string, string[]>();
-  for (const member of preview.excluded) {
-    const key = list(member.labels) || "a label that never gets chores";
-    byLabels.set(key, [...byLabels.get(key) ?? [], member.name]);
-  }
-  for (const [labels, names] of byLabels) {
-    const many = names.length > 1;
-    const label = labels === "a label that never gets chores" ? labels : `the ${labels} label${labels.includes(" and ") ? "s" : ""}`;
-    parts.push(`${list(names)} ${many ? "have" : "has"} ${label}.`);
-  }
-  if (preview.unpicked.length) parts.push(`${list(preview.unpicked)} ${preview.unpicked.length > 1 ? "get" : "gets"} no chore: every place is filled.`);
-  return parts.length ? parts.join(" ") : undefined;
-}

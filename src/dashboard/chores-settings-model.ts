@@ -23,8 +23,36 @@ export type Settings = {
   readonly timeZone: string;
   readonly nextMeeting: { readonly date: string; readonly label: string; readonly title: string; readonly startsAt: string } | null;
   readonly weekMeetings: readonly { readonly date: string; readonly title: string; readonly startsAt: string }[] | null;
+  readonly catalog: Catalog;
 };
-export type SettingsField = Exclude<keyof Settings, "revision" | "reportingStartDate" | "timeZone" | "nextMeeting" | "weekMeetings">;
+export type SettingsField = Exclude<keyof Settings, "revision" | "reportingStartDate" | "timeZone" | "nextMeeting" | "weekMeetings" | "catalog">;
+/** The last read of the Chores database from Notion. */
+export type Catalog = { readonly readMs: number | null; readonly failed: boolean; readonly activeChores: number };
+export type RefreshReply = { readonly result: "read" | "unfinished" | "failed"; readonly catalog: Catalog };
+
+const agoText = (ms: number, now: number) => {
+  const minutes = Math.max(0, Math.round((now - ms) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+};
+
+/** The line under the Chores card's buttons: "Chores database read 2 hours ago · 9 active chores." */
+export function catalogText(catalog: Catalog, now: number): string {
+  if (!catalog.readMs) return "The Chores database hasn't been read from Notion yet.";
+  if (catalog.failed) return `Chores couldn't read the Chores database from Notion ${agoText(catalog.readMs, now)}. It tries again every 15 minutes.`;
+  return `Chores database read ${agoText(catalog.readMs, now)} · ${catalog.activeChores} active chore${catalog.activeChores === 1 ? "" : "s"}. Only chores with Active ticked are used.`;
+}
+
+/** The notice after Refresh from Notion. */
+export function refreshText(reply: RefreshReply): { tone: "success" | "warning" | "error"; text: string } {
+  if (reply.result === "failed") return { tone: "error", text: "Notion didn't answer, so the chore list wasn't refreshed. Try again in a minute." };
+  if (reply.result === "unfinished") return { tone: "warning", text: "Part of the Chores database was read. Chores reads the rest within a few minutes." };
+  return { tone: "success", text: `Chore list refreshed: ${reply.catalog.activeChores} active chore${reply.catalog.activeChores === 1 ? "" : "s"}.` };
+}
 export type Label = { readonly id: string; readonly name: string; readonly active: boolean };
 export type Channel = { readonly id: string; readonly name: string; readonly category: string | null };
 export type ChannelsReply = { readonly connected: true; readonly channels: readonly Channel[] } | { readonly connected: false };

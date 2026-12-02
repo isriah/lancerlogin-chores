@@ -2,7 +2,7 @@
 // checked in. Each open, and each Pick again, asks the server for a fresh draw; nothing is saved.
 import { Fragment, useEffect, useState } from "react";
 import { adminRoute, errorText, request } from "./chores-http.ts";
-import { choreSub, emptyText, hasTeamTags, notPickedText, previewIntro, previewTiles, shortText, showTeams, type Preview } from "./chores-preview-model.ts";
+import { choreSub, emptyText, hasTeamTags, previewIntro, previewTiles, shortText, showTeams, type Preview } from "./chores-preview-model.ts";
 import { safeUrl } from "./chores-today-model.ts";
 import { Dialog, Notice } from "./chores-ui";
 
@@ -23,7 +23,6 @@ export function PreviewChoresDialog({ onClose }: { onClose: () => void }) {
   }
   useEffect(() => { void load(); }, []);
   const ready = preview && !preview.empty;
-  const notPicked = ready ? notPickedText(preview) : undefined;
   const tagged = ready && hasTeamTags(preview);
   return <Dialog title="Preview chores" busy={false} onClose={onClose} className={ready ? "ch-preview-dialog" : undefined}>
     {error && <Notice notice={{ tone: "error", content: error }} />}
@@ -51,10 +50,7 @@ export function PreviewChoresDialog({ onClose }: { onClose: () => void }) {
           })}</tbody>
         </table>
       </div>
-      {(notPicked || tagged) && <p className="field-help">
-        {notPicked && <><b>Not picked:</b> {notPicked} </>}
-        {tagged && "Team tags show where pairing across teams applied."}
-      </p>}
+      {tagged && <p className="field-help">Team tags show where pairing across teams applied.</p>}
     </>}
     <div className="module-actions">
       {(ready || error) && <button className="ui-button" type="button" disabled={busy} onClick={() => void load()}>{busy ? "Picking..." : error ? "Try again" : "Pick again"}</button>}

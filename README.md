@@ -59,7 +59,7 @@ Chores has no People database of its own. Core's people matching (**Settings > I
 
    Before the kiosk reminds or stops someone, Chores checks their Chore log row in Notion, so a member who has just ticked Done checks out on that scan (LancerLogin 2.1.0-beta.18 or later; on older versions they get out on their next scan, about a minute later). Done is also copied from Notion every 5 minutes. When that copy is older than 15 minutes, or a kiosk is offline, replaying queued scans or running an older version, members check out as usual.
 
-8. Choose **Preview chores** on the Chores card to see who would get which chore at today's required meeting, or the next one within a week, as if every expected member were checked in. It saves nothing, writes nothing to Notion and posts nothing to Discord; **Pick again** draws again. When the picks look right, turn **Chores is on** and choose **Save settings**.
+8. Choose **Preview chores** on the Chores card to see who would get which chore at today's required meeting, or the next one within a week, as if every expected member were checked in. It saves nothing, writes nothing to Notion and posts nothing to Discord; **Pick again** draws again. Only the picked members are named. When the picks look right, turn **Chores is on** and choose **Save settings**.
 
 Coaches: chores go to members checked in at a required meeting. If someone forgot to scan, check them in from the dashboard, which counts as present. An attendance correction does not count.
 
@@ -70,6 +70,7 @@ The roster includes minors. Chores sends Notion only chore, date, person and sta
 ## Limits
 
 - **One job, `chores.run`, every 5 minutes.** A pass can start up to 5 minutes after its time.
+- **The Chores database is read from Notion every 3 hours,** and again before a day's pass when that copy is over 6 hours old. **Refresh from Notion** on the Chores card reads it at once, for example after ticking Active on a new chore; the card shows when it was last read. Only chores with Active ticked are used.
 - **Fair picking counts from Attendance's reporting start date** (Settings > Attendance > Configuration); blank means all history. Chores has no season date of its own.
 - **Only required meetings get chores.** A day without one is skipped.
 - **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's log.

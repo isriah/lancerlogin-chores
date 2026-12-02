@@ -23,14 +23,9 @@ export type Preview = {
   /** Members expected at the meeting who are on the active roster, before the "never" labels are applied. */
   readonly expected: number;
   readonly chores: readonly PreviewChore[];
-  /** Expected members left out by a "never" label, with the labels that left them out. */
-  readonly excluded: readonly { readonly name: string; readonly labels: readonly string[] }[];
-  /** Eligible members who got no chore because every place was filled. */
-  readonly unpicked: readonly string[];
 };
 
 const addDays = (date: string, days: number) => { const at = new Date(`${date}T12:00:00Z`); at.setUTCDate(at.getUTCDate() + days); return at.toISOString().slice(0, 10); };
-const byName = (a: string, b: string) => a.localeCompare(b, "en", { sensitivity: "base" });
 
 /** Today if it has a required meeting (even one already started), else the next day within a week that does. */
 async function meetingDay(db: Database, today: string) {
@@ -48,7 +43,7 @@ export async function preview(db: Database, now: number): Promise<Preview | Resp
   const zone = await timeZone(db);
   const meeting = await meetingDay(db, localDate(now, zone));
   if (meeting === undefined) return refuse(409, "attendance_unavailable", "Attendance is unavailable, so Chores can't see the meetings. Try again in a minute.");
-  const none = { timeZone: zone, expected: 0, chores: [], excluded: [], unpicked: [] };
+  const none = { timeZone: zone, expected: 0, chores: [] };
   if (!meeting) return { ...none, meeting: null, empty: "no_meeting", pairTeams: true };
   const [day, labels] = await Promise.all([loadDay(db, now, meeting.date), listLabels(db as unknown as D1Database, installationId)]);
   if (!day.meetings) return refuse(409, "attendance_unavailable", "Attendance is unavailable, so Chores can't see the meetings. Try again in a minute.");
@@ -69,14 +64,7 @@ export async function preview(db: Database, now: number): Promise<Preview | Resp
     slots: plan.slots.filter((slot) => slot.choreId === chore.id).sort((a, b) => a.slot - b.slot)
       .map((slot) => ({ memberId: slot.memberId, name: slot.memberName, teams: slot.memberId ? teamsOf.get(slot.memberId) ?? [] : [] })),
   }));
-  const picked = new Set(plan.slots.flatMap((slot) => slot.memberId ? [slot.memberId] : []));
-  const eligible = new Set(day.eligible.map((member) => member.memberId));
-  const never = new Set(day.settings.excludedLabelIds);
-  const excluded = expected.filter((id) => !eligible.has(id)).map((id) => day.roster.get(id)!)
-    .map((member) => ({ name: member.name, labels: member.labelIds.filter((id) => never.has(id)).map((id) => labelName.get(id) ?? "").filter(Boolean) }))
-    .sort((a, b) => byName(a.name, b.name));
-  const unpicked = day.eligible.filter((member) => !picked.has(member.memberId)).map((member) => member.name).sort(byName);
-  return { meeting, empty: null, timeZone: zone, pairTeams, expected: expected.length, chores, excluded, unpicked };
+  return { meeting, empty: null, timeZone: zone, pairTeams, expected: expected.length, chores };
 }
 
 /** /admin/chores/preview */

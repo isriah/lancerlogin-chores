@@ -6,7 +6,7 @@ import { RequestError, adminRoute, errorText, request } from "./chores-http.ts";
 import {
   assignmentLine, catalogueSummary, checkedInText, choreLogLine, choresSettingsPath, clockText, crewText, discordLine, groupAssignments,
   listBlock, listIntro, nextMeetingText, reshuffleText, reshuffledText, notCheckedIn, notionIntegrationsLabel, optionLabel, personCell, previewBlocks, previewStatus,
-  replacementLine, rowAction, runPill, safeUrl, statusPills, summaryTiles, timeRange, todayStage, unmatchedText,
+  replacementLine, rowAction, runPill, safeUrl, statusPills, summaryTiles, todayStage, unmatchedText,
   gatePill, type Assignment, type PassName, type ReassignOptions, type Reshuffled, type Segment, type Today,
 } from "./chores-today-model.ts";
 import { Dialog, LoadState, Notice, Pill, type NoticeValue } from "./chores-ui";
@@ -115,7 +115,7 @@ function RunCard({ today, busy, onAssign, onReplace, onPreview, onRetry, onPostL
   const pill = runPill(today);
   const discord = discordLine(today);
   return <section className="ui-card ch-stack" aria-labelledby={`${ids}title`}>
-    <div className="ch-card-heading"><h2 id={`${ids}title`}>{meeting.title}, {timeRange(meeting.startsAt, meeting.endsAt, today.timeZone)}</h2><Pill label={pill.label} tone={pill.tone} /></div>
+    <div className="ch-card-heading"><h2 id={`${ids}title`}>{meeting.title}</h2><Pill label={pill.label} tone={pill.tone} /></div>
     <dl className="ch-summary">{summaryTiles(today).map((tile) => <div key={tile.label}><dt>{tile.label}</dt><dd>{tile.value}</dd></div>)}</dl>
     <dl className="ch-run">
       <div><dt>Assignment</dt><dd>{assignmentLine(today)}</dd></div>

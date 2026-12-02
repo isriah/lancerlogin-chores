@@ -108,13 +108,6 @@ export function meetingTime(value: string, timeZone: string): string {
   return Number.isNaN(ms) ? value : timeOfDay(ms, timeZone);
 }
 
-/** "2:00 to 5:00 PM", or "11:00 AM to 1:00 PM" when the halves of the day differ. */
-export function timeRange(startsAt: string, endsAt: string, timeZone: string): string {
-  const start = meetingTime(startsAt, timeZone), end = meetingTime(endsAt, timeZone);
-  const startHalf = / (AM|PM)$/.exec(start)?.[1], endHalf = / (AM|PM)$/.exec(end)?.[1];
-  return `${startHalf && startHalf === endHalf ? start.slice(0, -3) : start} to ${end}`;
-}
-
 /** "2026-09-07" as "September 7, 2026", without moving the day across time zones. */
 export function longDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);

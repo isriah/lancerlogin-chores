@@ -6,10 +6,10 @@ import { AppLink, type DashboardNavigate } from "@lancerlogin/module-sdk/dashboa
 import { RequestError, adminRoute, errorText, request } from "./chores-http.ts";
 import { integrationsLabel, integrationsPath } from "./chores-model.ts";
 import {
-  addLabel, addPrompt, availableLabels, cardBody, channelGroups, chips, configurationLabel, configurationPath, discordLabel, discordPath,
+  addLabel, addPrompt, availableLabels, cardBody, catalogText, refreshText, channelGroups, chips, configurationLabel, configurationPath, discordLabel, discordPath,
   blockTip, joinOffset, kioskTip, labelsLabel, noticeTip, warnTip, labelsPath, listsTip, meetingExample, neverTip, offsetLimit, offsetProblem, pairTip, removeLabel, replaceTip,
   reportingStartText, savedChannelLabel, savedKey, sameIds, scheduleProblem, scheduleTip, splitOffset, weekText,
-  type CardId, type Channel, type ChannelsReply, type ChipList, type Label, type Settings,
+  type CardId, type Channel, type ChannelsReply, type ChipList, type Label, type RefreshReply, type Settings,
 } from "./chores-settings-model.ts";
 import { DatabasesCard, WriteCheckCard, useSetupStatus } from "./chores-setup";
 import { InfoTip } from "./chores-info-tip";
@@ -67,6 +67,17 @@ function SettingsCard(props: CardProps) {
   const [draft, setDraft] = useDraft("chores", settings, (value) => ({ enabled: value.enabled }));
   const { busy, notice, save } = useCardSave("chores", props);
   const [previewing, setPreviewing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshed, setRefreshed] = useState<{ tone: "success" | "warning" | "error"; text: string; key: number }>();
+  async function refresh() {
+    setRefreshing(true); setRefreshed(undefined);
+    try {
+      const reply = await request<RefreshReply>(`${adminRoute}/catalog/refresh`, "POST", {});
+      props.onSaved({ ...settings, catalog: reply.catalog });
+      setRefreshed({ ...refreshText(reply), key: Date.now() });
+    } catch (caught) { setRefreshed({ tone: "error", text: errorText(caught, "The chore list could not be refreshed."), key: Date.now() }); }
+    finally { setRefreshing(false); }
+  }
   return <Card title="Chores" pill={<Pill label={settings.enabled ? "On" : "Off"} tone={settings.enabled ? "success" : "neutral"} />}>
     {/* The label says what is saved; a change that waits for Save settings is named after it. */}
     <label className="ch-choice"><input type="checkbox" role="switch" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /><span>Chores is {settings.enabled ? "on" : "off"}{draft.enabled !== settings.enabled && <span className="ch-pending"> · Turns {draft.enabled ? "on" : "off"} when you save</span>}</span></label>
@@ -75,7 +86,9 @@ function SettingsCard(props: CardProps) {
     <div className="module-actions">
       <button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void save(draft, "Settings saved.")}>{busy ? "Saving..." : "Save settings"}</button>
       <button className="ui-button" type="button" aria-haspopup="dialog" onClick={() => setPreviewing(true)}>Preview chores</button>
+      <button className="ui-button" type="button" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? "Refreshing..." : "Refresh from Notion"}</button>
     </div>
+    {refreshed ? <Notice notice={{ tone: refreshed.tone, content: refreshed.text }} focusKey={refreshed.key} /> : <p className="field-help">{catalogText(settings.catalog, Date.now())}</p>}
     {previewing && <PreviewChoresDialog onClose={() => setPreviewing(false)} />}
   </Card>;
 }

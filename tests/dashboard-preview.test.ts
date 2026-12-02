@@ -1,7 +1,7 @@
 // The words of the Preview chores dialog, without a browser. All data is synthetic.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { choreSub, emptyText, hasTeamTags, notPickedText, previewIntro, previewTiles, shortText, showTeams, type Preview } from "../src/dashboard/chores-preview-model.ts";
+import { choreSub, emptyText, hasTeamTags, previewIntro, previewTiles, shortText, showTeams, type Preview } from "../src/dashboard/chores-preview-model.ts";
 
 const preview = (overrides: Partial<Preview> = {}): Preview => ({
   meeting: { date: "2026-12-01", title: "Test build session", startsAt: "2026-12-02T00:00:00.000Z" }, empty: null, timeZone: "America/Los_Angeles", pairTeams: true, expected: 5,
@@ -10,7 +10,7 @@ const preview = (overrides: Partial<Preview> = {}): Preview => ({
     { choreId: "c2", name: "Wipe down the CNC", area: null, url: null, peopleNeeded: 2, slots: [{ memberId: "m-c", name: "Test Student C", teams: [] }, { memberId: null, name: null, teams: [] }] },
     { choreId: "c3", name: "Tool wall check", area: "Shop", url: null, peopleNeeded: 1, slots: [{ memberId: "m-d", name: "Test Student D", teams: ["Mechanical"] }] },
   ],
-  excluded: [{ name: "Test Student E", labels: ["Chores exempt"] }], unpicked: [], ...overrides,
+  ...overrides,
 });
 
 test("the intro names the meeting in the installation's time zone and that nothing is saved", () => {
@@ -33,13 +33,6 @@ test("totals, the chore line, a chore short of people, and where team tags show"
   assert.equal(hasTeamTags(preview({ pairTeams: false })), false, "no note when pairing is off");
   const untagged = preview({ chores: preview().chores.map((chore) => ({ ...chore, slots: chore.slots.map((slot) => ({ ...slot, teams: [] })) })) });
   assert.equal(hasTeamTags(untagged), false, "no note when no team labels are set");
-});
-
-test("who wasn't picked, grouped by the labels that left them out", () => {
-  assert.equal(notPickedText(preview()), "Test Student E has the Chores exempt label.");
-  assert.equal(notPickedText(preview({ excluded: [{ name: "Test Student E", labels: ["Chores exempt"] }, { name: "Test Student F", labels: ["Chores exempt"] }, { name: "Test Mentor G", labels: ["Mentor", "Chores exempt"] }], unpicked: ["Test Student H", "Test Student I"] })),
-    "Test Student E and Test Student F have the Chores exempt label. Test Mentor G has the Mentor and Chores exempt labels. Test Student H and Test Student I get no chore: every place is filled.");
-  assert.equal(notPickedText(preview({ excluded: [], unpicked: [] })), undefined);
 });
 
 test("nothing to preview", () => {
