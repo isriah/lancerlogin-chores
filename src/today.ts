@@ -2,7 +2,7 @@
 // work only); the job then writes the Chore log and posts to Discord. Every response is the whole page's state.
 import { listNotionPeopleAccounts, meetingsOnLocalDate, type D1Database } from "@lancerlogin/module-sdk/api";
 import { readSettings } from "./admin.ts";
-import { type AdminRouteContext, readConnection, refusalProblem } from "./connection.ts";
+import { type AdminRouteContext, missedOptionProblem, readConnection, refusalProblem } from "./connection.ts";
 import { channelInfo, postTitle, updatedTitle } from "./discord.ts";
 import { installationId, json, object, refuse, type Database } from "./http.ts";
 import { announcedRows, latestList, listInFlight, listPending, mentionEvents } from "./repost.ts";
@@ -195,6 +195,8 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     crewLabel: !assignedRun ? null : week ? `Week crew, ${shortDate(week)} to ${shortDate(addDays(week, 6))}` : "Crew for today",
     channel, preview,
     notionProblem: notionProblems[refusalProblem(connection) ?? ""] ?? null,
+    // Verified before 1.6.0: past chores can't say Missed until the Chore log's Status has that option.
+    missedOptionMissing: Boolean(missedOptionProblem(connection)),
     canRunAssign: Boolean(meeting) && !assign,
     canRunReassign: assignedRun && !reassign,
     listPost, listPreview,

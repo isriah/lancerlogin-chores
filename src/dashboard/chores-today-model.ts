@@ -56,6 +56,8 @@ export type Today = {
   readonly channel: { readonly id: string; readonly name: string | null } | null;
   readonly preview: Preview | null;
   readonly notionProblem: string | null;
+  /** The Chore log's Status has no Missed option yet, so past chores left undone still say Assigned. */
+  readonly missedOptionMissing?: boolean;
   readonly canRunAssign: boolean;
   readonly canRunReassign: boolean;
   /** The day's latest updated list, if one was asked for. */

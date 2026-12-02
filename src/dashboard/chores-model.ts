@@ -35,7 +35,7 @@ export const setupNotes: readonly string[] = [
   "Chores sends Notion only the chore, date, person and status in the Chore log. No check-in times leave LancerLogin.",
 ];
 
-export const connected = (status: SetupStatus) => status.problem === null || status.problem === "notion_token_rejected" || status.problem === "notion_access_lost";
+export const connected = (status: SetupStatus) => status.problem === null || status.problem === "notion_token_rejected" || status.problem === "notion_access_lost" || status.problem === "missed_option_missing";
 export const writeCheckPassed = (status: SetupStatus) => connected(status) && status.writeCheck.state === "passed";
 
 /** What is wrong, in the order an Admin fixes it, and what to do. Undefined when nothing is. */
@@ -52,6 +52,7 @@ export function problemText(status: SetupStatus): string | undefined {
     case "notion_schema_changed": return `A Notion database no longer matches what Chores expects.${status.schemaError ? ` ${status.schemaError}` : ""} Fix it in Notion, then verify again.`;
     case "notion_token_rejected": return `Notion rejected the token saved in Core${when}. Save a new token in ${integrationsLabel}.`;
     case "notion_access_lost": return `Notion refused access to a Chores database${when}. Share the databases with Core's Notion connection, check its capabilities, then verify again.`;
+    case "missed_option_missing": return "The Chore log's Status column needs a Missed option, so past chores left undone can be marked Missed. Match it in the Chore log's table below (Core can create it), then verify again. Everything else keeps working meanwhile.";
     default: return "Chores can't use Notion yet. Verify the databases below.";
   }
 }

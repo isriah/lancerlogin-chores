@@ -79,6 +79,7 @@ export function ChoresToday({ role, navigate }: { role: DashboardRole; navigate:
     {today.notionProblem
       ? <p className="ui-status settings-notice ch-notice" data-tone="error" role="alert">{today.notionProblem}{admin && <> <AppLink href={choresSettingsPath} navigate={navigate}>Open Settings &gt; Chores</AppLink>.</>}</p>
       : null}
+    {today.missedOptionMissing && <p className="ui-status settings-notice ch-notice" data-tone="warning" role="status">Past chores left undone can't be marked Missed yet. {admin ? <>Add the Missed option to the Chore log's Status column in <AppLink href={choresSettingsPath} navigate={navigate}>Settings &gt; Chores</AppLink>.</> : "An Admin can add the Missed option to the Chore log's Status column in Settings > Chores."}</p>}
     {result && <Notice notice={result.notice} focusKey={result.key} />}
     {stage === "off-day"
       ? <NoMeetingCard today={today} />

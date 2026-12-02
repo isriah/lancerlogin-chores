@@ -29,7 +29,7 @@ export function logSource(): any {
   return { object: "data_source", id: ids.logSource, title: [{ plain_text: "Test Chore log" }], parent: { type: "database_id", database_id: ids.logDatabase }, properties: {
     Name: { id: "title", type: "title", title: {} }, Date: { id: "date", type: "date", date: {} },
     Chore: { id: "chor", type: "relation", relation: { data_source_id: ids.choresSource } }, Person: { id: "pe%3Ars", type: "people", people: {} },
-    Status: select("stat", ["Assigned", "Replacement", "Reassigned (not checked in)"]), Done: { id: "done", type: "checkbox", checkbox: {} },
+    Status: select("stat", ["Assigned", "Replacement", "Reassigned (not checked in)", "Missed"]), Done: { id: "done", type: "checkbox", checkbox: {} },
     "Assigned by": { id: "asby", type: "rich_text", rich_text: {} },
     // An extra read-only formula for the exit TV. Schema checks ignore it and nothing writes it.
     "Board column": { id: "brdc", type: "formula", formula: { expression: "" } },

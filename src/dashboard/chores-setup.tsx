@@ -40,7 +40,7 @@ export function DatabasesCard({ status, onStatus, onVerified, heading = "step" }
     try { onStatus(await request<SetupStatus>(`${setupRoute}/status`)); } catch (caught) { setError(errorText(caught, "Chores setup could not be loaded.")); }
   }
   // Both databases matched and Chores has not checked these: check them now, once for each change in Core.
-  const needsCheck = canVerify && (status.problem === "not_verified" || status.problem === "notion_schema_changed");
+  const needsCheck = canVerify && (status.problem === "not_verified" || status.problem === "notion_schema_changed" || status.problem === "missed_option_missing");
   const readyKey = `${status.bindings.chores?.databaseId ?? ""}:${status.bindings.log?.databaseId ?? ""}:${matched.chores}:${matched.log}`;
   useEffect(() => {
     if (!needsCheck || !matched.chores || !matched.log || busy || tried.current === readyKey) return;
@@ -78,7 +78,7 @@ export function DatabasesCard({ status, onStatus, onVerified, heading = "step" }
     </div>}
     {status.verifiedMs && <p className="field-help ch-notice">Last verified {formatDateTime(status.verifiedMs)}.</p>}
     {error && <Notice notice={{ tone: "error", content: error }} focusKey={error} />}
-    {(!ok || busy) && <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy || !canVerify} onClick={() => void verify()}>{busy ? "Verifying..." : "Verify databases"}</button></div>}
+    {(!ok || busy || status.problem === "missed_option_missing") && <div className="module-actions"><button className="ui-button ui-button--primary" type="button" disabled={busy || !canVerify} onClick={() => void verify()}>{busy ? "Verifying..." : "Verify databases"}</button></div>}
   </section>;
 }
 

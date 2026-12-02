@@ -88,6 +88,7 @@ export async function step(db: Database, services: JobServices, now: number): Pr
   if (await discordStep(db, services, settings, date, now) === "worked") return "worked";
   if (!notionOk) return "idle";
   if (await notionStep(db, services, schema!, connection, date, now) === "worked") return "worked";
+  if (await missedStep(db, services, schema!, connection, date, now) === "worked") return "worked";
   if (await catalogStep(db, services, schema!, connection, now, false) === "worked") return "worked";
   return doneStep(db, services, schema!, connection, date, now);
 }
@@ -413,6 +414,45 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
   const finished = await db.prepare("UPDATE chores_runs SET status='done',updated_ms=? WHERE installation_id=? AND dry_run=0 AND status='delivering' AND NOT EXISTS (SELECT 1 FROM chores_assignments a WHERE a.installation_id=chores_runs.installation_id AND a.run_date=chores_runs.run_date AND a.dry_run=0 AND a.notion_state IN ('pending','uncertain'))").bind(now, installationId).run();
   return finished.meta?.changes ? "worked" : "idle";
 }
+
+// ---------------------------------------------------------------- Missed
+
+/** How far back past days are marked Missed: the same 30 days the Done copy reads, so a late tick is always seen. */
+const missedDays = 30;
+
+/**
+ * One Status update per unit: a past day's chore whose Done is still empty says Missed in the Chore log, and a Missed row
+ * ticked Done since says Assigned or Replacement again. `missed` records what was written ('marked'), or that Notion
+ * refused it ('failed', never tried again). Writing the same Status twice is harmless, so a Worker that stops between the
+ * write and the record just writes it again. Nothing happens until the Chore log's Status has a Missed option.
+ */
+async function missedStep(db: Database, services: JobServices, schema: Schema, connection: ConnectionRow | null, date: string, now: number): Promise<Unit> {
+  if (!hasStatus(schema, "Missed")) return "idle";
+  const row = await db.prepare(`SELECT id,status,notion_page_id AS pageId,missed FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='created' AND notion_page_id IS NOT NULL
+    AND status IN ('assigned','replacement') AND retired_by IS NULL AND (done=1 AND missed='marked' OR done=0 AND missed IS NULL AND run_date<? AND run_date>=?)
+    ORDER BY done DESC,run_date,created_ms LIMIT 1`).bind(installationId, date, addDays(date, -missedDays)).first<{ id: string; status: string; pageId: string; missed: string | null }>();
+  if (!row) return "idle";
+  const restore = row.missed === "marked";
+  try {
+    await new ChoresNotion(services.notion).updateLogRow(schema, row.pageId, { [schema.log.properties.status.id]: statusValue(schema, restore ? row.status === "replacement" ? "Replacement" : "Assigned" : "Missed") });
+  } catch (error) {
+    const known = failure(error);
+    if (!known) throw error;
+    // A 404 here is most likely one old row someone deleted, so it marks only that row; a database that is no longer shared
+    // is still noticed by the Done copy's read, which records the refusal.
+    if (known.code !== "notion_404") await notionError(db, connection, error, now);
+    // Busy, unclear or the token refused: try again later. Anything else (the row deleted or in the trash) is not tried again.
+    if (known.uncertain || ["notion_401", "notion_403", "notion_409", "notion_429", "delivery_paused", "notion_call_limit"].includes(known.code) || /^notion_5\d\d$/.test(known.code)) return "idle";
+    await db.prepare("UPDATE chores_assignments SET missed='failed',last_error=?,updated_ms=? WHERE installation_id=? AND id=?").bind(known.code, now, installationId, row.id).run();
+    return "worked";
+  }
+  // Only if Done hasn't changed meanwhile; otherwise the next unit writes the other way.
+  await db.prepare("UPDATE chores_assignments SET missed=?,last_error=NULL,updated_ms=? WHERE installation_id=? AND id=? AND done=?").bind(restore ? null : "marked", now, installationId, row.id, restore ? 1 : 0).run();
+  return "worked";
+}
+
+/** Whether the Chore log's Status has this option, as Chores last verified it. */
+export const hasStatus = (schema: Schema | undefined, name: string) => Boolean(schema?.log?.properties?.status?.options?.some((option) => option.name === name));
 
 // ---------------------------------------------------------------- Catalogue and Done copies
 

@@ -69,6 +69,15 @@ export function connectionProblem(row: ConnectionRow | null, core: CoreState): s
   return undefined;
 }
 
+/**
+ * Verified before Chores 1.6.0: the Chore log's Status has no Missed option yet. Everything else still works; past chores
+ * left undone just keep saying Assigned. Lowest priority, and not a reason to stop.
+ */
+export const missedOptionProblem = (row: ConnectionRow | null) => {
+  const schema = parseSchema(row);
+  return schema && !schema.log?.properties?.status?.options?.some((option) => option.name === "Missed") ? "missed_option_missing" : undefined;
+};
+
 export const refusalProblem = (row: ConnectionRow | null) => !row?.rejectionCode ? undefined : row.rejectionCode === "notion_401" ? "notion_token_rejected" : "notion_access_lost";
 
 /**
@@ -188,7 +197,7 @@ export async function status(context: AdminRouteContext, db: Database) {
     },
     bindings: Object.fromEntries(bindingIds.map((id) => [id, core.bindings[id] ? { name: core.bindings[id]!.name || null, databaseId: core.bindings[id]!.databaseId } : null])),
     verifiedMs: verified ? row!.verifiedMs : null, schemaError: row?.schemaError ?? null,
-    problem: connectionProblem(row, core) ?? refusalProblem(row) ?? null, rejectedMs: row?.rejectedMs ?? null,
+    problem: connectionProblem(row, core) ?? refusalProblem(row) ?? missedOptionProblem(row) ?? null, rejectedMs: row?.rejectedMs ?? null,
     writeCheck: { state: row?.writeCheckState ?? null, checkedMs: row?.writeCheckMs ?? null, code: row?.writeCheckCode ?? null, cleanup: row?.writeCheckCleanup ?? null, pageUrl: row?.writeCheckPageUrl ?? null },
   });
 }
