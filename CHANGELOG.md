@@ -4,6 +4,19 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.6.1] - 2026-12-02
+
+Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`), as 1.6.0. [Release notes](docs/releases/v1.6.1.md). No migration; backup version 5.
+
+### Added
+
+- **Refresh from Notion** on the Chores card reads the Chores database at once, and the card says when it was last read and how many chores are active.
+
+### Changed
+
+- Preview chores names only the members it picked, and shows every chore when they fit in the window.
+- The Today's chores meeting card heading shows the meeting title without its time.
+
 ## [1.6.0] - 2026-12-02
 
 Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`); the live Notion check needs Core 2.1.0-beta.18 or later (module SDK 1.14.0). [Release notes](docs/releases/v1.6.0.md). Migration 0008 adds `chores_assignments.missed`; backup version 5.
