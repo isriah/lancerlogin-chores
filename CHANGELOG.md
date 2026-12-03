@@ -4,6 +4,23 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.7.0] - 2026-12-03
+
+Requires LancerLogin Core `>=2.1.0-beta.19 <3.0.0` (module SDK `^1.15.0`). [Release notes](docs/releases/v1.7.0.md). Migrations 0009 and 0010 add `chores_log_rows` and columns on `chores_runs` and `chores_catalog`; backup version 5.
+
+### Changed
+
+- One Chore log row per chore per day, named after the chore, with everyone on it in Person. Replacements, hand reassignments and reshuffles change Person on the same row; Status is Assigned or Missed.
+- The day's Discord post is edited to show who has each chore now, links each chore to its Chore log row and ends with an "Updated" time. A reply pings only members newly given a chore.
+
+### Added
+
+- Each new Chore log row gets a copy of its chore page's checklist, with to-do items unticked.
+
+### Removed
+
+- **Post updated list** on Today's chores, and the Replacement and Reassigned statuses.
+
 ## [1.6.1] - 2026-12-02
 
 Requires LancerLogin Core `>=2.1.0-beta.17 <3.0.0` (module SDK `^1.13.0`), as 1.6.0. [Release notes](docs/releases/v1.6.1.md). No migration; backup version 5.

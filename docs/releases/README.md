@@ -4,6 +4,7 @@ Every stable or beta release tag has a matching `vX.Y.Z.md` or `vX.Y.Z-beta.N.md
 
 List each release below as `- [vX.Y.Z](vX.Y.Z.md) - one-line summary`.
 
+- [v1.7.0](v1.7.0.md) - One Chore log row per chore with its checklist; the Discord post stays current.
 - [v1.6.1](v1.6.1.md) - Refresh from Notion; Preview chores shows every chore and names only the picked.
 - [v1.6.0](v1.6.0.md) - Past chores left undone say Missed in the Chore log.
 - [v1.5.0](v1.5.0.md) - The kiosk checks Notion before reminding or refusing a check-out.
