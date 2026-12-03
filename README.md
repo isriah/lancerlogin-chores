@@ -26,7 +26,7 @@ Chores declares two bindings. Core refuses any database or operation not listed 
 | `chores` | Chores (required) | read: `retrieve`, `query`, `pages.content` |
 | `log` | Chore log (required) | `retrieve`, `query`, `pages.create`, `pages.retrieve`, `pages.update`, `pages.trash` |
 
-`pages.content` (module SDK 1.15.0) reads a chore page's body for its checklist. Core checks every declared operation when it installs a plugin, so this declaration needs a Core whose SDK has `pages.content`. At run time Chores still checks for `pageContent` and, without it, makes Chore log rows without a checklist.
+`pages.content` (module SDK 1.15.0) reads a chore page's body for its checklist. Core checks every declared operation when it installs a plugin, so this declaration needs LancerLogin Core 2.1.0-beta.19 or later (module SDK 1.15.0). At run time Chores still checks for `pageContent` and, without it, makes Chore log rows without a checklist.
 
 It also looks up one workspace user (`users: ["retrieve"]`) for the Person-write check. It never receives email addresses.
 
