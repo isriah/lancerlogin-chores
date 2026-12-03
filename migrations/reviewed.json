@@ -34,5 +34,9 @@
   {
     "name": "0009_shared_log_rows.sql",
     "sha256": "8353f9cedaf8143ace9899033d125b2d24ac80da0e2c872780effc34a9d31619"
+  },
+  {
+    "name": "0010_post_edit_retry.sql",
+    "sha256": "a3e0b2d1a3d753a5bbd5edc0b3635e1c04391a7c12dede0b5641ed2adb048ab0"
   }
 ]

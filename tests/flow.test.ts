@@ -43,7 +43,7 @@ async function day(run: (h: ReturnType<typeof createHarness>, notion: ReturnType
       { memberId: "m-a", externalId: "901", name: "Test Student A", notionUserId: personA, matched: true },
       { memberId: "m-b", externalId: "902", name: "Test Student B", notionUserId: personB, matched: true },
     ];
-    seed(notion, ids.choresSource, chores);
+    seed(notion, ids.choresSource, structuredClone(chores)); // a copy: tests change rows in Notion
     await h.connect();
     h.settings({ enabled: true });
     // Due all day long, wherever the clock is, except in the first minute after local midnight.
@@ -1041,4 +1041,145 @@ test("Refresh from Notion reads the Chores database at once, so a chore just swi
   assert.deepEqual([reply.body.result, reply.body.catalog.activeChores, reply.body.catalog.failed], ["read", 4, false]);
   assert.equal((await h.admin("GET", "/settings")).body.catalog.activeChores, 4);
   assert.equal((await h.admin("GET", "/catalog/refresh")).status === 200, false, "POST only");
+}));
+
+test("review fix: a ticked chore can't be changed through an unfilled place, and nobody is added to a ticked row", () => day(async (h, notion, today) => {
+  matchAll(); everyoneHere(today);
+  await h.drain();
+  const classroom = live(h, today).filter((row) => row.choreName === "Classroom");
+  // One Classroom place is left unfilled, then the row is ticked Done: the unfilled place has no Done copy of its own.
+  h.test.run("UPDATE chores_assignments SET status='unfilled',member_id=NULL,member_name=NULL WHERE id=?", classroom[1]!.id);
+  const row = logOf(h, today).find((item) => item.choreName === "Classroom")!;
+  const page = notion.pages.get(row.pageId!);
+  page.properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  page.last_edited_time = new Date(Date.now() + 1000).toISOString();
+  await later(h, 11);
+  assert.equal(logOf(h, today).find((item) => item.choreName === "Classroom")!.done, 1);
+  assert.equal(live(h, today).find((item) => item.id === classroom[1]!.id)!.done, 0);
+  const free = members.map((member) => member.id).find((id) => !live(h, today).some((item) => item.memberId === id && ["assigned", "replacement"].includes(item.status)))!;
+  const fill = await h.admin("POST", "/today/reassign-slot", { assignmentId: classroom[1]!.id, expectedMemberId: null, memberId: free });
+  assert.equal(fill.status, 409);
+  assert.match(fill.body.error, /ticked Done/);
+  assert.equal((await h.admin("GET", "/today")).body.assignments.find((item: any) => item.id === classroom[1]!.id).canReassign, false);
+  const patches = () => notion.calls.filter((call) => call.method === "PATCH" && call.path === `/pages/${row.pageId}`).length;
+  const before = patches();
+  doneFresh(h);
+  assert.equal((await h.admin("POST", "/today/reshuffle", { date: today })).status, 200);
+  assert.equal(live(h, today).find((item) => item.id === classroom[1]!.id)!.status, "unfilled", "the reshuffle leaves the ticked chore's place alone");
+  await h.drain();
+  assert.equal(patches(), before, "Person isn't written on the ticked row");
+}));
+
+test("review fix: holder changes wait for a fresh Done copy, and Person is never written on a row ticked in Notion meanwhile", () => day(async (h, notion, today) => {
+  matchAll(); everyoneHere(today);
+  await h.drain();
+  h.test.run("UPDATE chores_sync SET finished_ms=0 WHERE stream='done'");
+  const target = live(h, today).find((row) => row.status === "assigned")!;
+  const free = members.map((member) => member.id).find((id) => !live(h, today).some((row) => row.memberId === id))!;
+  const refused = await h.admin("POST", "/today/reassign-slot", { assignmentId: target.id, expectedMemberId: target.memberId, memberId: free });
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /15 minutes/);
+  attendance.present[today] = attendance.present[today]!.filter((row) => row.memberId !== target.memberId);
+  assert.equal((await h.admin("POST", "/today/reassign", { date: today })).body.code, "done_stale");
+  assert.equal(h.test.rows("SELECT 1 FROM chores_runs WHERE pass='reassign'").length, 0);
+
+  // A change waiting to be written to a row ticked in Notion since the last Done copy: read first, never written.
+  const row = logOf(h, today).find((item) => item.choreId === target.choreId)!;
+  notion.pages.get(row.pageId!).properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  h.test.run("UPDATE chores_log_rows SET people_rev=people_rev+1 WHERE chore_page_id=?", row.choreId);
+  const patches = () => notion.calls.filter((call) => call.method === "PATCH" && call.path === `/pages/${row.pageId}`).length;
+  const before = patches();
+  await h.drain();
+  assert.equal(patches(), before);
+  const after = logOf(h, today).find((item) => item.choreId === row.choreId)!;
+  assert.deepEqual([after.done, after.synced === after.rev], [1, true]);
+  assert.ok(live(h, today).filter((item) => item.choreId === row.choreId && item.status === "assigned").every((item) => item.done === 1));
+}));
+
+test("review fix: a shared row whose creates used up their tries fails, so the run finishes and the links are edited in", () => day(async (h, _notion, today) => {
+  matchAll();
+  await planOnly(h);
+  h.test.run("UPDATE chores_log_rows SET attempts=5 WHERE chore_name='Classroom'");
+  await h.drain();
+  assert.deepEqual(logOf(h, today).map((row) => [row.choreName, row.state]), [["Classroom", "failed"], ["Sweep pit", "created"], ["Whiteboards", "created"]]);
+  assert.equal(h.test.rows<{ status: string }>("SELECT status FROM chores_runs WHERE pass='assign'")[0]!.status, "done");
+  assert.equal(h.discord.state.edits.length, 1);
+  assert.match(h.discord.state.edits[0]!.body.content, /\[Sweep pit\]\(</);
+}));
+
+test("review fix: a checklist is capped well under Notion's request size, and a create refused with its body is made without it", () => day(async (h, notion, today) => {
+  const { copyBlocks, maxBodyBytes } = await import("../src/notion.ts");
+  const long = Array.from({ length: 100 }, (_, index) => ({ type: "paragraph", paragraph: { rich_text: [text(`${index} `.padEnd(1900, "x"))] } }));
+  const copied = copyBlocks(long);
+  assert.ok(copied.length < 100 && copied.length > 10);
+  assert.ok(new TextEncoder().encode(JSON.stringify(copied)).byteLength <= maxBodyBytes);
+  assert.equal(copied[0]!.paragraph.rich_text[0].text.content.startsWith("0 "), true, "the blocks that don't fit are the last ones");
+
+  matchAll();
+  notion.blocks.set(chores[0]!.id, [{ object: "block", type: "paragraph", paragraph: { rich_text: [text("Wipe the tables")] } }]);
+  h.settings({ enabled: false });
+  await h.drain();
+  h.settings({ enabled: true });
+  notion.refuseChildren = true;
+  await h.drain();
+  const row = logOf(h, today).find((item) => item.choreName === "Classroom")!;
+  assert.equal(row.state, "created");
+  assert.equal(notion.blocks.get(row.pageId!), undefined, "made without the checklist");
+  assert.equal(notion.calls.filter((call) => call.method === "POST" && call.path === "/pages" && call.body.children).length, 1, "the body was tried once");
+}));
+
+test("review fix: an older edit can't overwrite a newer one's record; the post is edited again", () => day(async (h, _notion, today) => {
+  matchAll();
+  let raced = false;
+  // Another run edits the post while this one's edit is in flight.
+  h.discord.state.fail = (method) => { if (method === "PATCH" && !raced) { raced = true; h.test.run("UPDATE chores_runs SET post_body='newer' WHERE pass='assign'"); } return undefined; };
+  await h.drain();
+  assert.equal(h.discord.state.edits.length, 2, "edited again with the chores as they stand");
+  assert.match(h.test.rows<{ body: string }>("SELECT post_body AS body FROM chores_runs WHERE pass='assign'")[0]!.body, /^\*\*Chores – /);
+}));
+
+test("review fix: an update made while the post is unclear waits for it instead of being dropped", () => day(async (h, _notion, today) => {
+  matchAll(); discordAll(); everyoneHere(today);
+  const { DiscordError } = await import("./helpers/harness.ts");
+  h.discord.state.fail = (method) => method === "POST" ? new DiscordError(undefined) : undefined;
+  await h.drain();
+  h.discord.state.fail = undefined;
+  assert.equal(h.test.rows<{ state: string }>("SELECT discord_state AS state FROM chores_runs WHERE pass='assign'")[0]!.state, "uncertain");
+  const target = live(h, today).find((row) => row.status === "assigned")!;
+  const free = members.map((member) => member.id).find((id) => !live(h, today).some((row) => row.memberId === id))!;
+  assert.equal((await h.admin("POST", "/today/reassign-slot", { assignmentId: target.id, expectedMemberId: target.memberId, memberId: free })).status, 200);
+  await h.drain();
+  assert.equal(h.test.rows("SELECT 1 FROM chores_events WHERE kind='list.discord_pending'").length, 1, "still queued");
+  assert.equal(h.discord.state.sent.length, 0);
+  assert.equal((await h.admin("POST", "/today/retry-discord", { date: today, pass: "assign" })).status, 200);
+  await later(h, 6);
+  assert.equal(h.discord.state.sent.length, 1, "the post, with the new holder on it; nobody pinged twice");
+  assert.ok(h.discord.state.sent[0]!.body.allowed_mentions.users.includes(discordOf(free)));
+  assert.equal(h.test.rows("SELECT 1 FROM chores_events WHERE kind='list.discord_skipped'").length, 1);
+}));
+
+test("review fix: the links edit waits out a rate limit, and retries a failed edit a few times", () => day(async (h, _notion) => {
+  matchAll();
+  const { DiscordError } = await import("./helpers/harness.ts");
+  let fails: (InstanceType<typeof DiscordError>)[] = [new DiscordError(429, 120_000)];
+  h.discord.state.fail = (method) => method === "PATCH" ? fails.shift() : undefined;
+  const run = () => h.test.rows<{ dirty: number; retry: number; tries: number }>("SELECT post_dirty AS dirty,post_retry_ms AS retry,post_edit_tries AS tries FROM chores_runs WHERE pass='assign'")[0]!;
+  const start = Date.now();
+  await h.drain();
+  assert.equal(h.discord.state.edits.length, 0);
+  assert.equal(run().dirty, 1);
+  assert.ok(run().retry >= start + 120_000, "waits for Retry-After");
+  await later(h, 1);
+  assert.equal(h.discord.state.edits.length, 0, "not before Retry-After");
+  fails = [new DiscordError(500)];
+  await later(h, 3);
+  assert.deepEqual([run().dirty, run().tries], [1, 1], "a 5xx keeps it dirty");
+  await later(h, 5);
+  assert.equal(h.discord.state.edits.length, 1);
+  assert.deepEqual([run().dirty, run().tries], [0, 0]);
+  // Failing every time: given up after three tries.
+  h.test.run("UPDATE chores_runs SET post_dirty=1,post_body=NULL WHERE pass='assign'");
+  fails = [new DiscordError(500), new DiscordError(500), new DiscordError(500), new DiscordError(500)];
+  await later(h, 7); await later(h, 9); await later(h, 11); await later(h, 13);
+  assert.deepEqual([run().dirty, run().tries, fails.length], [0, 3, 1]);
 }));

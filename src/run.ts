@@ -87,7 +87,21 @@ export async function daysAssigned(db: Database, day: Pick<Day, "date" | "season
   return assignedDays((rows.results ?? []).map((row) => ({ ...row, dryRun: row.dryRun === 1, done: row.done === 1 })), day.seasonStart, day.date);
 }
 
-export type PassResult = { readonly ok: true } | { readonly ok: false; readonly code: "already_run" | "not_assigned" | "attendance_unavailable" | "no_meeting" | "no_chores" };
+export type PassResult = { readonly ok: true } | { readonly ok: false; readonly code: "already_run" | "not_assigned" | "attendance_unavailable" | "no_meeting" | "no_chores" | "done_stale" };
+
+/**
+ * A shared-layout day's Done state: the chores whose Chore log row is ticked Done (ticked per row, so an unfilled place on
+ * a ticked chore is ticked too), and whether the Done copy is fresh enough to change anyone's chore. Nobody on a ticked row
+ * is replaced, reassigned or reshuffled, and nobody is added to it.
+ */
+export async function doneState(db: Database, date: string, now: number): Promise<{ ticked: ReadonlySet<string>; fresh: boolean }> {
+  const [rows, sync] = await Promise.all([
+    db.prepare("SELECT chore_page_id AS choreId,done,notion_page_id AS pageId FROM chores_log_rows WHERE installation_id=? AND run_date=?").bind(installationId, date).all<{ choreId: string; done: number; pageId: string | null }>(),
+    db.prepare("SELECT finished_ms AS finishedMs FROM chores_sync WHERE installation_id=? AND stream='done'").bind(installationId).first<{ finishedMs: number | null }>(),
+  ]);
+  const logs = rows.results ?? [];
+  return { ticked: new Set(logs.filter((row) => row.done === 1).map((row) => row.choreId)), fresh: !logs.some((row) => row.pageId) || (sync?.finishedMs ?? 0) >= now - reshuffleDoneMs };
+}
 
 const runExists = async (db: Database, date: string, pass: "assign" | "reassign", dryRun: boolean) =>
   Boolean(await db.prepare("SELECT 1 AS present FROM chores_runs WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=?").bind(installationId, date, pass, dryRun ? 1 : 0).first());
@@ -244,10 +258,12 @@ export async function replacementPass(db: Database, day: Day, trigger: "schedule
   if (!await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "not_assigned" };
   if (await runExists(db, day.date, "reassign", dryRun)) return { ok: false, code: "already_run" };
   if (!day.meetings || !day.presenceKnown) return { ok: false, code: "attendance_unavailable" };
-  const [rows, days, shared] = await Promise.all([liveHoldings(db, day.date, dryRun), daysAssigned(db, day), sharedDay(db, day.date, dryRun)]);
+  const [rows, days, shared, state] = await Promise.all([liveHoldings(db, day.date, dryRun), daysAssigned(db, day), sharedDay(db, day.date, dryRun), doneState(db, day.date, now)]);
+  // A stale Done copy waits: a chore just ticked Done must not have its people changed. The job tries again later.
+  if (shared && !state.fresh) return { ok: false, code: "done_stale" };
   const seed = crypto.randomUUID();
   // A chore ticked Done keeps everyone on its row, checked in or not.
-  const present = shared ? new Set([...day.present, ...rows.filter((row) => row.done === 1 && row.memberId).map((row) => row.memberId!)]) : day.present;
+  const present = shared ? new Set([...day.present, ...rows.filter((row) => state.ticked.has(row.choreId) && row.memberId).map((row) => row.memberId!)]) : day.present;
   const plan = planReplacement({ holdings: holdings(rows), present, eligible: day.eligible, assignedDays: days, seed });
   const byId = new Map(rows.map((row) => [row.id, row]));
   const statements: Statement[] = [];
@@ -304,14 +320,16 @@ export async function reshufflePass(db: Database, day: Day, actor: string, now: 
   const dryRun = day.settings.dryRun;
   if (!await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "not_assigned" };
   if (!day.meetings || !day.presenceKnown) return { ok: false, code: "attendance_unavailable" };
-  const [rows, days, doneSync, shared, logged] = await Promise.all([
+  const [rows, days, doneSync, shared, logged, state] = await Promise.all([
     liveHoldings(db, day.date, dryRun), daysAssigned(db, day),
     db.prepare("SELECT finished_ms AS finishedMs FROM chores_sync WHERE installation_id=? AND stream='done'").bind(installationId).first<{ finishedMs: number | null }>(),
     sharedDay(db, day.date, dryRun),
     db.prepare("SELECT 1 AS present FROM chores_log_rows WHERE installation_id=? AND run_date=? AND notion_page_id IS NOT NULL LIMIT 1").bind(installationId, day.date).first(),
+    doneState(db, day.date, now),
   ]);
-  // Every Done row stays, with or without a member (one removed from the roster keeps the slot; it can't be moved).
-  const kept = new Set(rows.filter((row) => row.done === 1).map((row) => row.id));
+  // Every Done row stays, with or without a member (one removed from the roster keeps the slot; it can't be moved). On a
+  // shared-layout day, every place on a chore whose row is ticked stays, an unfilled one included.
+  const kept = new Set(rows.filter((row) => row.done === 1 || shared && state.ticked.has(row.choreId)).map((row) => row.id));
   if (rows.length === kept.size) return { ok: false, code: "nothing_to_reshuffle" };
   if ((logged || rows.some((row) => row.notionPageId)) && (doneSync?.finishedMs ?? 0) < now - reshuffleDoneMs) return { ok: false, code: "done_stale" };
   const plan = planReshuffle({ holdings: holdings(rows), present: day.present, eligible: day.eligible, assignedDays: days, seed: crypto.randomUUID(), kept });
@@ -386,8 +404,9 @@ export async function reassignSlot(db: Database, day: Day, input: { assignmentId
   if (!found) return { ok: false, code: "not_found", reason: "This chore is no longer on today's list." };
   if (found.row.memberId !== input.expectedMemberId) return { ok: false, code: "stale", reason: "Someone else changed this chore." };
   const dryRun = day.settings.dryRun;
-  const shared = await sharedDay(db, day.date, dryRun);
-  if (shared && found.row.done === 1) return { ok: false, code: "stale", reason: "This chore is ticked Done in Notion, so nobody on it can be reassigned." };
+  const [shared, state] = await Promise.all([sharedDay(db, day.date, dryRun), doneState(db, day.date, now)]);
+  if (shared && (found.row.done === 1 || state.ticked.has(found.row.choreId))) return { ok: false, code: "stale", reason: "This chore is ticked Done in Notion, so nobody on it can be reassigned." };
+  if (shared && !state.fresh) return { ok: false, code: "stale", reason: "Chores hasn't copied Done from Notion in the last 15 minutes, so it can't tell whether this chore is finished. Try again in a few minutes." };
   const choice = found.options.find((option) => option.memberId === input.memberId);
   if (!choice) return { ok: false, code: "stale", reason: "That member is no longer available: they checked out or took another chore." };
   const id = crypto.randomUUID();

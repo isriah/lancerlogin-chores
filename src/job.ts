@@ -88,7 +88,8 @@ export async function step(db: Database, services: JobServices, now: number): Pr
     const day = await loadDay(db, now, date);
     const result = plan === "assign" ? await assignPass(db, day, "schedule", null, now) : await replacementPass(db, day, "schedule", null, now);
     if (!result.ok && (result.code === "no_meeting" || result.code === "no_chores" || result.code === "not_assigned")) await skipPass(db, date, plan, settings.dryRun, result.code, now);
-    if (result.ok || result.code !== "attendance_unavailable") return "worked";
+    // Attendance away, or a stale Done copy (the Done sync below refreshes it): try the pass again on a later run.
+    if (result.ok || result.code !== "attendance_unavailable" && result.code !== "done_stale") return "worked";
   }
 
   // 2. Discord. 3. Notion writes. 4. The catalogue and Done copies.
@@ -307,10 +308,7 @@ async function listStep(db: Database, services: JobServices, settings: Settings,
     if (body && body !== assign!.postBody) {
       try {
         await editMessage(services.discord, settings.discordChannelId, assign!.messageId!, assignmentPost(list.date, lines, undefined, updatedLine(now, zone)).content);
-        await db.batch([
-          db.prepare("UPDATE chores_runs SET post_body=?,post_edited_ms=?,post_dirty=0 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0").bind(body, now, installationId, list.date),
-          back(),
-        ]);
+        await db.batch([...recordEdit(db, list.date, assign!.postBody, body, now), back()]);
         return "worked";
       } catch (error) {
         if (postGone(services.discord, error)) {
@@ -326,6 +324,9 @@ async function listStep(db: Database, services: JobServices, settings: Settings,
     }
   }
 
+  // The post went out unclearly and has no ID yet: the update waits (an Admin's Retry sends the post with the chores as they
+  // stand), rather than being dropped and never pinging the new holder. Only for today and yesterday.
+  if (assign && !assign.messageId && assign.discordState === "uncertain" && list.date >= addDays(date, -1)) { await back(now + 5 * minute).run(); return "idle"; }
   // The newest row this update shows: rows made after it (a change committing meanwhile) are left for the next update.
   await db.prepare("UPDATE chores_events SET detail_json=json_set(detail_json,'$.coveredMs',?) WHERE installation_id=? AND id=?").bind(newestRow(all), installationId, list.id).run();
   const announced = announcedRows((runs.results ?? []).map((run) => ({ pass: run.pass, createdMs: run.createdMs, discordState: run.discordState, coveredMs: run.layout === "chore" ? run.coveredMs : null })), all as unknown as ListRow[], events.results ?? []);
@@ -350,17 +351,33 @@ async function listStep(db: Database, services: JobServices, settings: Settings,
 }
 
 /**
+ * Record an edit of the day's post, only over the post_body it was computed from (compare and set). When another run edited
+ * the post meanwhile, which of the two edits Discord kept is unknown: the record is cleared and the post marked dirty, so the
+ * next unit edits it again with the chores as they stand then.
+ */
+function recordEdit(db: Database, date: string, read: string | null, body: string, now: number): Statement[] {
+  return [
+    db.prepare("UPDATE chores_runs SET post_body=?,post_edited_ms=?,post_edit_tries=0,post_retry_ms=0 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND post_body IS ?").bind(body, now, installationId, date, read),
+    db.prepare("UPDATE chores_runs SET post_body=NULL,post_dirty=1 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND post_body IS NOT ?").bind(installationId, date, body),
+  ];
+}
+
+/** Failed edits of the post's links are tried this many times, a minute apart; a rate limit waits and isn't counted. */
+const linkEditTries = 3;
+
+/**
  * Links in the day's post (shared layout): once the day's Chore log rows are written, the post is edited so each chore
  * links to its row. Waits while a row is still being written, so one edit adds them all, and while an update is queued
- * (it edits the post itself). An edit pings no one; one that fails is left until the next change.
+ * (it edits the post itself). An edit pings no one; a rate limit waits for Discord's Retry-After, and an edit that fails
+ * otherwise is tried again a minute later, a few times.
  */
 async function editStep(db: Database, services: JobServices, settings: Settings, zone: string, date: string, now: number): Promise<Unit> {
   if (!settings.discordChannelId) return "idle";
-  const run = await db.prepare(`SELECT run_date AS date,discord_message_id AS messageId,post_body AS postBody FROM chores_runs r WHERE installation_id=? AND pass='assign' AND dry_run=0 AND log_layout='chore' AND post_dirty=1
+  const run = await db.prepare(`SELECT run_date AS date,discord_message_id AS messageId,post_body AS postBody FROM chores_runs r WHERE installation_id=? AND pass='assign' AND dry_run=0 AND log_layout='chore' AND post_dirty=1 AND post_retry_ms<=?
     AND discord_state='sent' AND discord_message_id IS NOT NULL AND post_gone=0 AND run_date>=?
     AND NOT EXISTS (SELECT 1 FROM chores_log_rows l WHERE l.installation_id=r.installation_id AND l.run_date=r.run_date AND l.notion_state IN ('pending','uncertain'))
     AND NOT EXISTS (SELECT 1 FROM chores_events e WHERE e.installation_id=r.installation_id AND e.run_date=r.run_date AND e.kind IN (?,?))
-    ORDER BY run_date LIMIT 1`).bind(installationId, addDays(date, -1), listPending, listSending).first<{ date: string; messageId: string; postBody: string | null }>();
+    ORDER BY run_date LIMIT 1`).bind(installationId, now, addDays(date, -1), listPending, listSending).first<{ date: string; messageId: string; postBody: string | null }>();
   if (!run || !await services.discord.ready()) return "idle";
   const key = [installationId, run.date] as const;
   const claimed = await db.prepare("UPDATE chores_runs SET post_dirty=0 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND post_dirty=1").bind(...key).run();
@@ -371,10 +388,17 @@ async function editStep(db: Database, services: JobServices, settings: Settings,
   if (!body || body === run.postBody) return "worked";
   try {
     await editMessage(services.discord, settings.discordChannelId, run.messageId, assignmentPost(run.date, lines, undefined, updatedLine(now, zone)).content);
-    await db.prepare("UPDATE chores_runs SET post_body=?,post_edited_ms=? WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0").bind(body, now, ...key).run();
+    await db.batch(recordEdit(db, run.date, run.postBody, body, now));
   } catch (error) {
-    if (postGone(services.discord, error)) await db.prepare("UPDATE chores_runs SET post_gone=1 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0").bind(...key).run();
-    else if (services.discord.providerStatus(error) === 429) { await db.prepare("UPDATE chores_runs SET post_dirty=1 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0").bind(...key).run(); return "idle"; }
+    if (postGone(services.discord, error)) { await db.prepare("UPDATE chores_runs SET post_gone=1 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0").bind(...key).run(); return "worked"; }
+    if (services.discord.providerStatus(error) === 429) {
+      await db.prepare("UPDATE chores_runs SET post_dirty=1,post_retry_ms=? WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0").bind(now + Math.max(services.discord.retryAfterMs(error) ?? minute, 5_000), ...key).run();
+      return "idle";
+    }
+    // Unclear, a 5xx or another refusal: the links still belong in the post, so it stays dirty for a few more tries.
+    await db.prepare("UPDATE chores_runs SET post_dirty=CASE WHEN post_edit_tries+1<? THEN 1 ELSE 0 END,post_edit_tries=post_edit_tries+1,post_retry_ms=? WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0")
+      .bind(linkEditTries, now + minute, ...key).run();
+    return "idle";
   }
   return "worked";
 }
@@ -506,7 +530,8 @@ async function reconcile(db: Database, client: ChoresNotion, schema: Schema, dat
         postDirty(db, date),
       );
     } else if (row.notionState === "uncertain" && !page.next && row.updatedMs <= now - settleMs) {
-      statements.push(db.prepare("UPDATE chores_log_rows SET notion_state='pending',updated_ms=? WHERE installation_id=? AND rowid=? AND notion_state='uncertain'").bind(now, installationId, row.rowId));
+      // Not made: create it again, unless it has used up its tries (then it fails, so the day can finish without it).
+      statements.push(db.prepare(`UPDATE chores_log_rows SET notion_state=CASE WHEN attempts>=${sharedCreateTries} THEN 'failed' ELSE 'pending' END,updated_ms=? WHERE installation_id=? AND rowid=? AND notion_state='uncertain'`).bind(now, installationId, row.rowId));
     }
   }
   if (statements.length) await db.batch(statements);
@@ -525,8 +550,8 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
     db.prepare("SELECT run_date AS date,MAX(updated_ms) AS latest FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='uncertain' AND run_date>=? GROUP BY run_date ORDER BY run_date LIMIT 1").bind(installationId, since).first<{ date: string; latest: number }>(),
     db.prepare("SELECT id,run_date AS date,chore_page_id AS choreId,chore_name AS choreName,slot,member_id AS memberId,member_name AS memberName,status,notion_state AS notionState,notion_page_id AS notionPageId,retired_by AS retiredBy FROM chores_assignments WHERE installation_id=? AND dry_run=0 AND notion_state='pending' AND run_date>=? AND attempts<5 ORDER BY run_date,CASE status WHEN 'reassigned' THEN 1 ELSE 0 END,chore_name COLLATE NOCASE,slot LIMIT 1").bind(installationId, since).first<LogRow>(),
     db.prepare("SELECT run_date AS date,MAX(updated_ms) AS latest FROM chores_log_rows WHERE installation_id=? AND notion_state='uncertain' AND run_date>=? GROUP BY run_date ORDER BY run_date LIMIT 1").bind(installationId, since).first<{ date: string; latest: number }>(),
-    db.prepare("SELECT rowid AS rowId,run_date AS date,chore_page_id AS choreId,chore_name AS choreName,notion_page_id AS pageId,people_rev AS rev FROM chores_log_rows WHERE installation_id=? AND notion_state='pending' AND run_date>=? AND attempts<5 ORDER BY run_date,chore_name COLLATE NOCASE LIMIT 1").bind(installationId, since).first<SharedRow>(),
-    db.prepare("SELECT rowid AS rowId,run_date AS date,chore_page_id AS choreId,chore_name AS choreName,notion_page_id AS pageId,people_rev AS rev FROM chores_log_rows WHERE installation_id=? AND notion_state='created' AND notion_page_id IS NOT NULL AND people_rev>people_synced_rev AND people_lease_ms<? AND run_date>=? ORDER BY run_date,chore_name COLLATE NOCASE LIMIT 1").bind(installationId, now, since).first<SharedRow>(),
+    db.prepare(`SELECT rowid AS rowId,run_date AS date,chore_page_id AS choreId,chore_name AS choreName,notion_page_id AS pageId,people_rev AS rev FROM chores_log_rows WHERE installation_id=? AND notion_state='pending' AND run_date>=? AND attempts<${sharedCreateTries} ORDER BY run_date,chore_name COLLATE NOCASE LIMIT 1`).bind(installationId, since).first<SharedRow>(),
+    db.prepare("SELECT rowid AS rowId,run_date AS date,chore_page_id AS choreId,chore_name AS choreName,notion_page_id AS pageId,people_rev AS rev FROM chores_log_rows WHERE installation_id=? AND notion_state='created' AND notion_page_id IS NOT NULL AND people_rev>people_synced_rev AND done=0 AND people_lease_ms<? AND run_date>=? ORDER BY run_date,chore_name COLLATE NOCASE LIMIT 1").bind(installationId, now, since).first<SharedRow>(),
   ]);
 
   // Reading a day's log. A failed read charges no row: it is tried again at the next interval.
@@ -590,12 +615,17 @@ async function notionStep(db: Database, services: JobServices, schema: Schema, c
   }
   if (sharedWork) return createShared(db, client, schema, connection, sharedWork, now);
   if (personWork) return writePerson(db, client, schema, connection, personWork, now);
+  // A row whose creates have used up their tries fails, so the day's link edit and the run can finish without it.
+  await db.prepare(`UPDATE chores_log_rows SET notion_state='failed',updated_ms=? WHERE installation_id=? AND notion_state='pending' AND attempts>=${sharedCreateTries}`).bind(now, installationId).run();
   // Nothing left to write: passes that were delivering are done.
   const finished = await db.prepare(`UPDATE chores_runs SET status='done',updated_ms=? WHERE installation_id=? AND dry_run=0 AND status='delivering'
     AND NOT EXISTS (SELECT 1 FROM chores_assignments a WHERE a.installation_id=chores_runs.installation_id AND a.run_date=chores_runs.run_date AND a.dry_run=0 AND a.notion_state IN ('pending','uncertain'))
     AND NOT EXISTS (SELECT 1 FROM chores_log_rows l WHERE l.installation_id=chores_runs.installation_id AND l.run_date=chores_runs.run_date AND l.notion_state IN ('pending','uncertain'))`).bind(now, installationId).run();
   return finished.meta?.changes ? "worked" : "idle";
 }
+
+/** A shared row's create is tried this many times (each an attempt that failed or was unclear), then it fails. */
+const sharedCreateTries = 5;
 
 /** The chore's checklist copy for a new row, when one is stored: blocks copyBlocks built from the chore page's body. */
 const storedBody = (json: string | null | undefined): Record<string, unknown>[] | undefined => {
@@ -619,8 +649,16 @@ async function createShared(db: Database, client: ChoresNotion, schema: Schema, 
   }
   const marked = await db.prepare("UPDATE chores_log_rows SET notion_state='uncertain',updated_ms=? WHERE installation_id=? AND rowid=? AND notion_state='pending'").bind(now, installationId, row.rowId).run();
   if (marked.meta?.changes !== 1) return "worked";
+  const body = storedBody(catalog?.body);
   try {
-    const created = await client.createLogRow(schema, sharedProperties(schema, row, users), storedBody(catalog?.body));
+    let created;
+    try { created = await client.createLogRow(schema, sharedProperties(schema, row, users), body); }
+    catch (error) {
+      // Notion refused the create outright (a 400 creates nothing): the checklist may be what it refused, so try once
+      // without it rather than fail the chore's row every day.
+      if (!body || !client.canReadBodies || failure(error)?.code !== "notion_400" || failure(error)?.uncertain) throw error;
+      created = await client.createLogRow(schema, sharedProperties(schema, row, users));
+    }
     await db.batch([
       // Person as of the revision read before the holders: a change made meanwhile is written next.
       db.prepare("UPDATE chores_log_rows SET notion_page_id=?,notion_url=?,notion_state='created',people_synced_rev=MAX(people_synced_rev,?),last_error=NULL,updated_ms=? WHERE installation_id=? AND rowid=?")
@@ -641,10 +679,20 @@ async function createShared(db: Database, client: ChoresNotion, schema: Schema, 
  * write one row at once. Writing the same Person twice is harmless. A row Notion keeps refusing is given up after a few tries.
  */
 async function writePerson(db: Database, client: ChoresNotion, schema: Schema, connection: ConnectionRow | null, row: SharedRow, now: number): Promise<Unit> {
-  const claimed = await db.prepare("UPDATE chores_log_rows SET people_lease_ms=? WHERE installation_id=? AND rowid=? AND people_lease_ms<? AND people_rev>people_synced_rev").bind(now + personLeaseMs, installationId, row.rowId, now).run();
+  const claimed = await db.prepare("UPDATE chores_log_rows SET people_lease_ms=? WHERE installation_id=? AND rowid=? AND people_lease_ms<? AND people_rev>people_synced_rev AND done=0").bind(now + personLeaseMs, installationId, row.rowId, now).run();
   if (claimed.meta?.changes !== 1) return "idle";
   const { users } = await holderAccounts(db, row);
   try {
+    // Never change who is on a row ticked Done: read Done first, since the copy may be up to 5 minutes old. Ticked, the
+    // change is dropped and the tick copied to the row and its holders as the Done copy would.
+    const page = await client.logPage(row.pageId!);
+    if (pageProperty(page, schema.log.properties.done)?.checkbox === true) {
+      await db.batch([
+        db.prepare("UPDATE chores_log_rows SET done=1,done_synced_ms=?,people_synced_rev=people_rev,people_lease_ms=0,updated_ms=? WHERE installation_id=? AND rowid=?").bind(now, now, installationId, row.rowId),
+        db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=? AND dry_run=0 AND status IN ('assigned','replacement')").bind(now, installationId, row.date, row.choreId),
+      ]);
+      return "worked";
+    }
     await client.updateLogRow(schema, row.pageId!, { [schema.log.properties.person.id]: personValue(users) });
     await db.prepare("UPDATE chores_log_rows SET people_synced_rev=MAX(people_synced_rev,?),people_lease_ms=0,attempts=0,last_error=NULL,updated_ms=? WHERE installation_id=? AND rowid=?").bind(row.rev, now, installationId, row.rowId).run();
     return "worked";

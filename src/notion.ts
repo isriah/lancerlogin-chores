@@ -306,6 +306,8 @@ export class ChoresNotion {
 
 /** Notion takes at most 100 blocks in one create. */
 export const maxBlocks = 100;
+/** The most JSON a checklist copy may take in a create. */
+export const maxBodyBytes = 50_000;
 const copyable = new Set(["paragraph", "heading_1", "heading_2", "heading_3", "bulleted_list_item", "numbered_list_item", "to_do"]);
 const colorName = (value: unknown) => typeof value === "string" && /^[a-z_]{1,30}$/.test(value) ? value : undefined;
 
@@ -331,6 +333,7 @@ function textPart(part: Json): Json[] {
  */
 export function copyBlocks(blocks: readonly Json[]): Json[] {
   const out: Json[] = [];
+  let bytes = 2;
   for (const block of blocks) {
     if (out.length >= maxBlocks) break;
     const type = block?.type;
@@ -338,11 +341,15 @@ export function copyBlocks(blocks: readonly Json[]): Json[] {
     const value = block[type];
     if (!value || !Array.isArray(value.rich_text)) continue;
     const color = colorName(value.color);
-    out.push({ object: "block", type, [type]: {
+    const copy = { object: "block", type, [type]: {
       rich_text: (value.rich_text as Json[]).slice(0, 100).flatMap(textPart),
       ...(color ? { color } : {}),
       ...(type === "to_do" ? { checked: false } : {}),
-    } });
+    } };
+    // Well under Notion's request size, with the row's properties: the blocks that don't fit are left off the end.
+    bytes += new TextEncoder().encode(JSON.stringify(copy)).byteLength + 1;
+    if (bytes > maxBodyBytes) break;
+    out.push(copy);
   }
   return out;
 }

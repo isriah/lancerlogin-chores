@@ -107,6 +107,7 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
   const reassign = runRows.find((run) => run.pass === "reassign");
   // One Chore log row per chore today (planned by 1.7.0 or later), rather than one per person.
   const shared = assign?.layout === "chore";
+  const tickedChores = new Set(logs.filter((row) => row.done === 1).map((row) => row.choreId));
   const logUrls = new Map(logs.filter((row) => row.notionState === "created").map((row) => [row.choreId, row.url]));
   const matched = new Set((people ?? []).filter((person) => person.matched && person.memberId).map((person) => person.memberId!));
   const urls = new Map(day.chores.map((chore) => [chore.id, chore.url]));
@@ -126,7 +127,7 @@ export async function todayView(context: AdminRouteContext, db: Database, now: n
     done: row.done === 1, noNotionAccount: Boolean(row.memberId) && row.status !== "reassigned" && !matched.has(row.memberId!),
     replaces: row.status === "replacement" ? replaced.get(`${row.choreId}:${row.slot}`) ?? null : null,
     // A shared row ticked Done keeps everyone on it.
-    canReassign: row.status !== "reassigned" && Boolean(meeting) && !(shared && row.done === 1),
+    canReassign: row.status !== "reassigned" && Boolean(meeting) && !(shared && (row.done === 1 || tickedChores.has(row.choreId))),
     gate: row.memberId && (row.status === "assigned" || row.status === "replacement") ? gate.get(row.memberId) ?? null : null,
     // Release lets the member's next check-out through without Done; only the Don't-let-them gate refuses anyone.
     canRelease: blocking && Boolean(row.memberId) && (row.status === "assigned" || row.status === "replacement") && row.done !== 1 && !gate.get(row.memberId ?? "")?.releasedMs,
@@ -213,6 +214,7 @@ const passRefusal = (result: PassResult & { ok: false }) => ({
   attendance_unavailable: refuse(409, "attendance_unavailable", "Attendance is unavailable, so Chores can't see today's meeting."),
   no_meeting: refuse(409, "no_meeting", "There's no required meeting today, so there are no chores."),
   no_chores: refuse(409, "no_chores", "The Chores database has no active chores for today yet. Try again in a few minutes."),
+  done_stale: refuse(409, "done_stale", "Chores hasn't copied Done from Notion in the last 15 minutes, so it can't tell which chores are finished. Try again in a few minutes."),
 })[result.code];
 
 /** /admin/chores/today... */

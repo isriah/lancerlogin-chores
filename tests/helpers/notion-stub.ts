@@ -82,6 +82,8 @@ export type Stub = {
   pageSize: number;
   /** Each page's top-level body blocks, as Notion returns them from GET /blocks/<id>/children. */
   readonly blocks: Map<string, any[]>;
+  /** Refuse a create that carries a body with 400, as Notion does for a body it won't take. */
+  refuseChildren: boolean;
   restore(): void;
 };
 
@@ -103,6 +105,7 @@ export function stubNotion(): Stub {
     on(match, answer) { overrides.unshift({ match, answer }); },
     pageSize: 100,
     blocks: new Map(),
+    refuseChildren: false,
     restore() { globalThis.fetch = original; },
   };
   globalThis.fetch = async function (this: unknown, input: unknown, init?: RequestInit) {
@@ -141,6 +144,7 @@ export function stubNotion(): Stub {
       const sourceId = call.body.parent?.data_source_id;
       const source = stub.sources.get(sourceId);
       if (!source || call.body.parent?.type !== "data_source_id") return response({ object: "error", status: 404, code: "object_not_found" }, 404);
+      if (call.body.children && stub.refuseChildren) return response({ object: "error", status: 400, code: "validation_error" }, 400);
       const names = schemaIds(source);
       const properties: Record<string, any> = {};
       for (const [id, value] of Object.entries(call.body.properties as Record<string, any>)) {
