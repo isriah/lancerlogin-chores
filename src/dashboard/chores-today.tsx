@@ -1,11 +1,11 @@
 // /chores, Today's chores, for Admins and Operators: today's run, the assignments grouped by chore, and the dialogs to
-// reassign one slot, run the replacement now, preview the Discord message and post an updated list. The words live in chores-today-model.ts.
+// reassign one slot, run the replacement now, preview the Discord message and reshuffle. The words live in chores-today-model.ts.
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AppLink, type DashboardNavigate, type DashboardRole } from "@lancerlogin/module-sdk/dashboard";
 import { RequestError, adminRoute, errorText, request } from "./chores-http.ts";
 import {
   assignmentLine, catalogueSummary, checkedInText, choreLogLine, choresSettingsPath, clockText, crewText, discordLine, groupAssignments,
-  listBlock, listIntro, nextMeetingText, reshuffleText, reshuffledText, notCheckedIn, notionIntegrationsLabel, optionLabel, personCell, previewBlocks, previewStatus,
+  nextMeetingText, reshuffleText, reshuffledText, notCheckedIn, notionIntegrationsLabel, optionLabel, personCell, previewBlocks, previewStatus,
   replacementLine, rowAction, runPill, safeUrl, statusPills, summaryTiles, todayStage, unmatchedText,
   gatePill, type Assignment, type PassName, type ReassignOptions, type Reshuffled, type Segment, type Today,
 } from "./chores-today-model.ts";
@@ -15,7 +15,7 @@ const todayRoute = `${adminRoute}/today`;
 const integrationsPath = "/settings/integrations";
 
 type Navigate = DashboardNavigate;
-type OpenDialog = { readonly kind: "reassign"; readonly row: Assignment } | { readonly kind: "release"; readonly row: Assignment } | { readonly kind: "preview" } | { readonly kind: "replace" } | { readonly kind: "list" } | { readonly kind: "reshuffle" };
+type OpenDialog = { readonly kind: "reassign"; readonly row: Assignment } | { readonly kind: "release"; readonly row: Assignment } | { readonly kind: "preview" } | { readonly kind: "replace" } | { readonly kind: "reshuffle" };
 
 function ChoreName({ name, url }: { name: string; url: string | null }) {
   const safe = safeUrl(url);
@@ -84,7 +84,7 @@ export function ChoresToday({ role, navigate }: { role: DashboardRole; navigate:
     {stage === "off-day"
       ? <NoMeetingCard today={today} />
       : <>
-        <RunCard today={today} busy={busy} onAssign={() => void runAssign()} onReplace={() => setDialog({ kind: "replace" })} onPreview={() => setDialog({ kind: "preview" })} onRetry={(pass) => void retry(pass)} onPostList={() => setDialog({ kind: "list" })} onReshuffle={() => setDialog({ kind: "reshuffle" })} />
+        <RunCard today={today} busy={busy} onAssign={() => void runAssign()} onReplace={() => setDialog({ kind: "replace" })} onPreview={() => setDialog({ kind: "preview" })} onRetry={(pass) => void retry(pass)} onReshuffle={() => setDialog({ kind: "reshuffle" })} />
         {stage === "before" && <CatalogueCard today={today} />}
         {stage !== "before" && <>
           <UnmatchedNotice today={today} admin={admin} navigate={navigate} />
@@ -96,7 +96,6 @@ export function ChoresToday({ role, navigate }: { role: DashboardRole; navigate:
     {dialog?.kind === "replace" && <ReplaceDialog today={today} onClose={() => setDialog(undefined)} onDone={(next) => { accept(next); setDialog(undefined); setResult({ notice: { tone: "success", content: "The replacement ran." }, key: Date.now() }); }} onStale={() => void load()} />}
     {dialog?.kind === "preview" && today.preview && <PreviewDialog today={today} onClose={() => setDialog(undefined)} />}
     {dialog?.kind === "reshuffle" && <ReshuffleDialog today={today} onClose={() => setDialog(undefined)} onDone={(next) => { accept(next); setDialog(undefined); setResult({ notice: { tone: next.reshuffled.unfilled ? "warning" : "success", content: reshuffledText(next.reshuffled) }, key: Date.now() }); }} onStale={() => void load()} />}
-    {dialog?.kind === "list" && today.listPreview && <PostListDialog today={today} onClose={() => setDialog(undefined)} onDone={(next) => { accept(next); setDialog(undefined); setResult({ notice: { tone: "success", content: "The updated list will be posted in a minute or two." }, key: Date.now() }); }} onStale={() => void load()} />}
   </section>;
 }
 
@@ -109,7 +108,7 @@ function NoMeetingCard({ today }: { today: Today }) {
   </section>;
 }
 
-function RunCard({ today, busy, onAssign, onReplace, onPreview, onRetry, onPostList, onReshuffle }: { today: Today; busy: "assign" | PassName | null; onAssign: () => void; onReplace: () => void; onPreview: () => void; onRetry: (pass: PassName) => void; onPostList: () => void; onReshuffle: () => void }) {
+function RunCard({ today, busy, onAssign, onReplace, onPreview, onRetry, onReshuffle }: { today: Today; busy: "assign" | PassName | null; onAssign: () => void; onReplace: () => void; onPreview: () => void; onRetry: (pass: PassName) => void; onReshuffle: () => void }) {
   const ids = useId();
   const meeting = today.meeting!;
   const pill = runPill(today);
@@ -127,10 +126,9 @@ function RunCard({ today, busy, onAssign, onReplace, onPreview, onRetry, onPostL
         {discord.retry && <> <button className="ui-button ch-inline-button" type="button" disabled={busy !== null} onClick={() => onRetry(discord.retry!)}>{busy === discord.retry ? "Retrying..." : "Retry"}</button></>}
       </dd></div>
     </dl>
-    {(today.canRunAssign || today.canRunReassign || today.canPostList || today.canReshuffle) && <div className="module-actions">
+    {(today.canRunAssign || today.canRunReassign || today.canReshuffle) && <div className="module-actions">
       {today.canRunAssign && <button className="ui-button ui-button--primary" type="button" disabled={busy !== null || !today.enabled} onClick={onAssign}>{busy === "assign" ? "Assigning..." : "Run assignment now"}</button>}
       {today.canRunReassign && <button className="ui-button" type="button" aria-haspopup="dialog" disabled={busy !== null || !today.enabled} onClick={onReplace}>Run replacement now</button>}
-      {today.canPostList && <button className="ui-button" type="button" aria-haspopup="dialog" disabled={busy !== null} onClick={onPostList}>Post updated list</button>}
       {today.canReshuffle && <button className="ui-button" type="button" aria-haspopup="dialog" disabled={busy !== null} onClick={onReshuffle}>Reshuffle chores</button>}
     </div>}
   </section>;
@@ -333,32 +331,6 @@ function ReshuffleDialog({ today, onClose, onDone, onStale }: { today: Today; on
   </Dialog>;
 }
 
-function PostListDialog({ today, onClose, onDone, onStale }: { today: Today; onClose: () => void; onDone: (today: Today) => void; onStale: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const block = listBlock(today)!;
-  const intro = listIntro(today);
-  async function post() {
-    if (busy) return;
-    setBusy(true); setError("");
-    try { onDone(await request<Today>(`${todayRoute}/post-list`, "POST", { date: today.date })); }
-    catch (caught) { setError(errorText(caught, "The updated list could not be posted.")); if (caught instanceof RequestError && caught.status === 409) onStale(); }
-    finally { setBusy(false); }
-  }
-  return <Dialog title="Post the updated list?" busy={busy} onClose={onClose}>
-    <p>{intro.where} {intro.pings}</p>
-    <div className="ch-discord">
-      <strong>{block.heading}</strong>
-      {block.lines.map((line, lineIndex) => <div key={lineIndex}>{line.map((segment, index) => <SegmentView key={index} segment={segment} />)}</div>)}
-    </div>
-    {error && <Notice notice={{ tone: "error", content: error }} focusKey={error} />}
-    <div className="dialog-actions module-actions">
-      <button className="ui-button" type="button" disabled={busy} onClick={onClose}>Cancel</button>
-      <button className="ui-button ui-button--primary" type="button" disabled={busy} onClick={() => void post()}>{busy ? "Posting..." : "Post updated list"}</button>
-    </div>
-  </Dialog>;
-}
-
 function SegmentView({ segment }: { segment: Segment }): ReactNode {
   if (segment.kind === "link") return <a href={segment.url} target="_blank" rel="noreferrer">{segment.text}</a>;
   if (segment.kind === "mention") return <span className="ch-mention">{segment.text}</span>;
@@ -374,7 +346,7 @@ function PreviewDialog({ today, onClose }: { today: Today; onClose: () => void }
       <strong>{block.heading}</strong>
       {block.lines.map((line, lineIndex) => <div key={lineIndex}>{line.map((segment, index) => <SegmentView key={index} segment={segment} />)}</div>)}
     </div>)}
-    <p className="field-help">Only assigned members are mentioned. Members with no Discord account linked are named without a mention. Absent members are named, not pinged.</p>
+    <p className="field-help">Only assigned members are mentioned. Members with no Discord account linked are named without a mention. When the chores change, the post is edited, which pings no one, and a reply pings only members newly given a chore.</p>
     <div className="dialog-actions module-actions"><button className="ui-button" type="button" onClick={onClose}>Close</button></div>
   </Dialog>;
 }

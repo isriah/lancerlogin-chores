@@ -41,6 +41,7 @@ const api = defineApiModule({
       { kind: "delete", table: "platform_module_setup_progress", where: "module_id=?", bindings: ["chores"] },
       { kind: "assignments" },
       { kind: "delete", table: "chores_gate_events" },
+      { kind: "delete", table: "chores_log_rows" },
     ],
   },
   // Chores at the kiosk (SDK 1.13.0): Core calls these during live kiosk scans and lets the scan through on any error.

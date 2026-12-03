@@ -28,6 +28,8 @@ export type CoreNotionState = {
   deliveryPausedUntil: number | null;
   /** Refusals Core would write to its audit log. */
   outOfScope: { binding: string; operation: string }[];
+  /** A Core older than SDK 1.15.0: no `pageContent`, and a create carries properties only. */
+  legacy: boolean;
   /** Column matches an Admin saved in Core's table (SDK 1.12.0), by binding. Without one, Core matches exact names. */
   matches: Map<string, Record<string, { propertyId: string; name?: string; type?: string; options?: Record<string, { id: string; name: string }> }>>;
 };
@@ -63,7 +65,7 @@ async function send(token: string, path: string, method = "GET", body?: unknown,
 }
 
 export function createCoreNotion() {
-  const state: CoreNotionState = { connection: null, bindings: new Map(), pausedUntilMs: 0, deliveryPausedUntil: null, outOfScope: [], matches: new Map() };
+  const state: CoreNotionState = { connection: null, bindings: new Map(), pausedUntilMs: 0, deliveryPausedUntil: null, outOfScope: [], legacy: false, matches: new Map() };
   type Column = { id: string; label: string; types: string[]; required: boolean; relatesTo?: string; options?: { id: string; label: string }[] };
   const declared = (manifest as any).notion as { users?: string[]; bindings: { id: string; required: boolean; operations: string[]; columns?: Column[] }[] };
 
@@ -115,7 +117,19 @@ export function createCoreNotion() {
     }
     const pageIdOf = (value: unknown) => { const id = format(value); if (!id) throw new CoreHttpError(400, "A Notion page ID is required"); return id; };
     const propertiesOf = (input: any) => { if (!input?.properties || typeof input.properties !== "object" || !Object.keys(input.properties).length) throw new CoreHttpError(400, "Notion properties must be a non-empty object"); return input.properties; };
+    const content = state.legacy ? {} : {
+      /** SDK 1.15.0: one page of a row's top-level blocks, after the scope check. */
+      async pageContent(id: string, pageId: string, input: { cursor?: string; pageSize?: number } = {}) {
+        const row = bound(id, "pages.content"); const page = pageIdOf(pageId);
+        if (Object.keys(input).some((key) => !["cursor", "pageSize"].includes(key))) throw new CoreHttpError(400, "A Notion page body read takes only cursor and pageSize");
+        await inScope(id, row, page, "pages.content");
+        const result = await request(`/blocks/${page}/children?page_size=${input.pageSize ?? 100}${input.cursor ? `&start_cursor=${encodeURIComponent(input.cursor)}` : ""}`);
+        if (!Array.isArray(result.results)) throw new CoreNotionError("Notion returned an unreadable response.", "notion_response", { providerStatus: 200 });
+        return { results: withoutEmails(result.results), ...(result.has_more && result.next_cursor ? { nextCursor: String(result.next_cursor) } : {}) };
+      },
+    };
     return Object.freeze({
+      ...content,
       async ready() { load(); return state.deliveryPausedUntil === null && usable() && declared.bindings.every((binding) => !binding.required || state.bindings.has(binding.id)); },
       async status() {
         load();
@@ -170,12 +184,14 @@ export function createCoreNotion() {
         for (const result of page.results) if (result?.object === "page") remember(id, result.id);
         return { results: withoutEmails(page.results), ...(page.has_more && page.next_cursor ? { nextCursor: String(page.next_cursor) } : {}) };
       },
-      async createPage(id: string, input: { properties: Record<string, unknown> }) {
+      async createPage(id: string, input: { properties: Record<string, unknown>; children?: unknown[] }) {
         declaredBinding(id, "pages.create");
         const properties = propertiesOf(input);
+        // An older Core refuses anything but properties; SDK 1.15.0 takes up to 100 blocks.
+        if (input.children !== undefined && (state.legacy || !Array.isArray(input.children) || input.children.length > 100)) throw new CoreHttpError(400, "A Notion page is created from properties and up to 100 blocks");
         pausedDelivery();
         const row = bound(id, "pages.create");
-        const page = await request("/pages", "POST", { parent: { type: "data_source_id", data_source_id: row.dataSourceId }, properties }, true);
+        const page = await request("/pages", "POST", { parent: { type: "data_source_id", data_source_id: row.dataSourceId }, properties, ...(input.children ? { children: input.children } : {}) }, true);
         const pageId = format(page.id);
         if (!pageId) throw new CoreNotionError("Notion accepted the request, but did not return the new page.", "notion_response", { providerStatus: 200, uncertain: true });
         remember(id, pageId);

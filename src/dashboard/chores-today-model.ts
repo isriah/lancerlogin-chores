@@ -32,6 +32,8 @@ export type Preview = {
   readonly title: string;
   readonly lines: readonly { readonly choreName: string; readonly url: string | null; readonly people: readonly PreviewPerson[]; readonly unfilled: number }[];
   readonly sentAtMs: number | null;
+  /** When the post was last edited to stay current (Chores 1.7.0 days), if it has been. */
+  readonly updatedAtMs?: number | null;
   readonly reply: {
     readonly sentAtMs: number | null;
     readonly changes: readonly { readonly choreName: string; readonly replacement: PreviewPerson; readonly replaces: string }[];
@@ -60,11 +62,8 @@ export type Today = {
   readonly missedOptionMissing?: boolean;
   readonly canRunAssign: boolean;
   readonly canRunReassign: boolean;
-  /** The day's latest updated list, if one was asked for. */
+  /** The day's latest update after a change: the post edited, and a reply pinging members newly given a chore. */
   readonly listPost: { readonly state: "pending" | "sent" | "uncertain" | "failed" | "skipped"; readonly atMs: number } | null;
-  /** What Post updated list would send now: mention is true only for holders whose chore no post of the day announced yet. */
-  readonly listPreview: { readonly title: string; readonly lines: Preview["lines"] } | null;
-  readonly canPostList: boolean;
   readonly canReshuffle: boolean;
   /** For Reshuffle chores: chores not Done (they move), chores Done (they stay) and checked-in members without a chore. */
   readonly reshuffle: { readonly notDone: number; readonly done: number; readonly free: number };
@@ -235,12 +234,10 @@ export function discordLine(today: Today): DiscordLine {
     else if (reply.state === "failed") { parts.push("the reply with the changes failed"); retry ??= "reassign"; }
   }
   const list = today.listPost;
-  if (list) {
-    if (list.state === "sent") parts.push(`updated list posted${at(list.atMs)}`);
-    else if (list.state === "pending") parts.push("posting the updated list");
-    else if (list.state === "uncertain") parts.push("Discord did not confirm the updated list");
-    else if (list.state === "failed") parts.push("the updated list failed");
-  }
+  if (list?.state === "pending") parts.push("updating the post");
+  else if (today.preview?.updatedAtMs) parts.push(`updated${at(today.preview.updatedAtMs)}`);
+  if (list?.state === "uncertain") parts.push("Discord did not confirm the reply to the update");
+  else if (list?.state === "failed") parts.push("the reply to the update failed");
   return { text: parts.join("; "), retry, preview };
 }
 
@@ -256,8 +253,8 @@ export function unmatchedText(today: Today): string | undefined {
   const names = today.unmatched.map((member) => member.name);
   if (!names.length) return undefined;
   return names.length === 1
-    ? `1 member assigned today has no Notion account, so their Chore log row has no Person: ${names[0]}.`
-    : `${names.length} members assigned today have no Notion account, so their Chore log rows have no Person: ${names.join(", ")}.`;
+    ? `1 member assigned today has no Notion account, so they're left out of Person on their chore's Chore log row: ${names[0]}.`
+    : `${names.length} members assigned today have no Notion account, so they're left out of Person on their chores' Chore log rows: ${names.join(", ")}.`;
 }
 
 /** The catalogue summary: "9 chores, 15 people needed". */
@@ -371,21 +368,6 @@ export function previewBlocks(preview: Preview, timeZone: string): PreviewBlock[
   return blocks;
 }
 
-/** Post updated list: the message it would send, as one block. */
-export function listBlock(today: Today): PreviewBlock | undefined {
-  const list = today.listPreview;
-  return list ? previewBlocks({ title: list.title, lines: list.lines, sentAtMs: null, reply: null }, today.timeZone)[0] : undefined;
-}
-
-/** Post updated list: where it goes and who it pings. */
-export function listIntro(today: Today): { where: string; pings: string } {
-  const names = (today.listPreview?.lines ?? []).flatMap((line) => line.people.filter((person) => person.mention).map((person) => person.name));
-  return {
-    where: `Replies to today's post in ${channelText(today.channel)} with today's chores as they stand now.`,
-    pings: names.length ? `Pings only members whose chore hasn't been posted yet: ${names.join(", ")}.` : "Pings no one: every chore listed was already posted today, or its holder has no Discord account linked.",
-  };
-}
-
 /** Reshuffle chores: what moves, who is picked first, and what happens in Notion and Discord. */
 export function reshuffleText(today: Today): { picks: string; effects: string } {
   const { notDone, done, free } = today.reshuffle;
@@ -393,8 +375,8 @@ export function reshuffleText(today: Today): { picks: string; effects: string } 
   return {
     picks: `Gives the ${plural(notDone, "chore")} not yet Done to members checked in now, picking the ${plural(free, "checked-in member")} without a chore first.${kept}`,
     effects: today.channel
-      ? `Old Chore log rows go to Notion's trash and new ones are written. Discord gets the updated list as a reply to today's post, pinging everyone whose chore changed. Today only: a week crew isn't changed.`
-      : "Old Chore log rows go to Notion's trash and new ones are written. Nothing is posted: no Discord channel is chosen. Today only: a week crew isn't changed.",
+      ? `Each chore's Chore log row gets its new people in Person. Today's post in ${channelText(today.channel)} is updated, and a reply pings everyone newly given a chore. Today only: a week crew isn't changed.`
+      : "Each chore's Chore log row gets its new people in Person. Nothing is posted: no Discord channel is chosen. Today only: a week crew isn't changed.",
   };
 }
 
@@ -409,7 +391,8 @@ export function reshuffledText(result: Reshuffled["reshuffled"]): string {
 export function previewStatus(today: Today): string {
   const where = channelText(today.channel);
   const sent = today.preview?.sentAtMs;
-  if (sent) return `Posted to ${where} at ${timeOfDay(sent, today.timeZone)}.`;
+  const updated = today.preview?.updatedAtMs;
+  if (sent) return `Posted to ${where} at ${timeOfDay(sent, today.timeZone)}${updated ? `, updated at ${timeOfDay(updated, today.timeZone)}` : ""}.`;
   if (!today.channel) return "Not posted: no Discord channel is chosen.";
   return `Not posted to ${where} yet.`;
 }

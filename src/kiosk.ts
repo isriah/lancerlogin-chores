@@ -12,17 +12,23 @@ export const staleDoneMs = 15 * 60_000;
 export const liveDoneMs = 900;
 
 type KioskSettings = { enabled: number; dryRun: number; kioskNotice: number; gateMode: string };
-type Holding = { id: string; choreName: string; area: string | null; done: number; released: number; doneSyncedMs: number | null; logRow: number; pageId: string | null };
+type Holding = { id: string; runDate: string; choreId: string; choreName: string; area: string | null; done: number; released: number; doneSyncedMs: number | null; logRow: number; pageId: string | null; shared: number };
 
 const settingsFor = (db: Database) =>
   db.prepare("SELECT enabled,dry_run AS dryRun,kiosk_notice AS kioskNotice,gate_mode AS gateMode FROM chores_settings WHERE installation_id=?").bind(installationId).first<KioskSettings>();
 
-/** The member's live chore today with its Done copy, whether they were released today, and when Done was last copied. */
+/**
+ * The member's live chore today with its Done copy, whether they were released today, and when Done was last copied. Its
+ * Chore log row is the member's own on an old-layout day, or the chore's shared row, which everyone on it ticks together.
+ */
 const holdingFor = (db: Database, date: string, memberId: string) =>
-  db.prepare(`SELECT a.id,a.chore_name AS choreName,c.area,a.done,a.notion_page_id IS NOT NULL AS logRow,a.notion_page_id AS pageId,
+  db.prepare(`SELECT a.id,a.run_date AS runDate,a.chore_page_id AS choreId,a.chore_name AS choreName,c.area,a.done,
+      COALESCE(a.notion_page_id,l.notion_page_id) IS NOT NULL AS logRow,COALESCE(a.notion_page_id,l.notion_page_id) AS pageId,
+      a.notion_page_id IS NULL AND l.notion_page_id IS NOT NULL AS shared,
       EXISTS(SELECT 1 FROM chores_gate_events g WHERE g.installation_id=a.installation_id AND g.run_date=a.run_date AND g.member_id=a.member_id AND g.kind='released') AS released,
       (SELECT finished_ms FROM chores_sync s WHERE s.installation_id=a.installation_id AND s.stream='done') AS doneSyncedMs
     FROM chores_assignments a LEFT JOIN chores_catalog c ON c.installation_id=a.installation_id AND c.page_id=a.chore_page_id
+    LEFT JOIN chores_log_rows l ON l.installation_id=a.installation_id AND l.run_date=a.run_date AND l.chore_page_id=a.chore_page_id AND l.notion_state='created'
     WHERE a.installation_id=? AND a.run_date=? AND a.dry_run=0 AND a.member_id=? AND a.status IN ('assigned','replacement')
     ORDER BY a.created_ms LIMIT 1`).bind(installationId, date, memberId).first<Holding>();
 
@@ -81,7 +87,13 @@ export async function kioskCheckOut(context: KioskScanContext, now = Date.now())
   // Goodbye (Core shows a check-out notice only with "warn"), and Done is copied here so the next scan needn't ask again.
   const ticked = await doneInNotion(db, (context as { notion?: Reader }).notion, holding.pageId);
   if (ticked === true) {
-    await db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND id=? AND dry_run=0").bind(now, installationId, holding.id).run();
+    // A shared row's Done is everyone's on it: copied to the row and to each holder of the chore.
+    await (holding.shared === 1
+      ? db.batch([
+        db.prepare("UPDATE chores_log_rows SET done=1,done_synced_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=?").bind(now, installationId, holding.runDate, holding.choreId),
+        db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=? AND dry_run=0 AND status IN ('assigned','replacement')").bind(now, installationId, holding.runDate, holding.choreId),
+      ])
+      : db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND id=? AND dry_run=0").bind(now, installationId, holding.id).run());
     return { outcome: "warn", notice: { title: "Chore done, thanks!", lines: [`${clip(holding.choreName, 66)} is ticked Done.`] } };
   }
   // One row per member, day and kind: a repeat scan doesn't add another. Done is due to be copied again now: Core wakes the

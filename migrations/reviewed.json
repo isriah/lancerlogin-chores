@@ -30,5 +30,9 @@
   {
     "name": "0008_missed_status.sql",
     "sha256": "00a8528933585045b80ba6e65be377160c35d2961baf43d2920d5f0a999d4de5"
+  },
+  {
+    "name": "0009_shared_log_rows.sql",
+    "sha256": "8353f9cedaf8143ace9899033d125b2d24ac80da0e2c872780effc34a9d31619"
   }
 ]

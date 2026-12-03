@@ -23,8 +23,10 @@ Chores declares two bindings. Core refuses any database or operation not listed 
 
 | Binding | Database | Operations |
 | --- | --- | --- |
-| `chores` | Chores (required) | read: `retrieve`, `query` |
+| `chores` | Chores (required) | read: `retrieve`, `query`, `pages.content` |
 | `log` | Chore log (required) | `retrieve`, `query`, `pages.create`, `pages.retrieve`, `pages.update`, `pages.trash` |
+
+`pages.content` (module SDK 1.15.0) reads a chore page's body for its checklist. Core checks every declared operation when it installs a plugin, so this declaration needs a Core whose SDK has `pages.content`. At run time Chores still checks for `pageContent` and, without it, makes Chore log rows without a checklist.
 
 It also looks up one workspace user (`users: ["retrieve"]`) for the Person-write check. It never receives email addresses.
 
@@ -33,7 +35,20 @@ Core's Notion connection needs these of Notion's five capabilities: **Read conte
 Each database needs the columns below, of these types. They can have any names: when you choose each database, Core's table matches them to your columns, guesses from names like these, and can create a missing column or Status option for you (LancerLogin Core 2.1.0-beta.16 or later). Other columns, such as a formula for the exit TV, are allowed and never written.
 
 - **Chores:** Name (title), Area (select), Active (checkbox), People needed (number), Days (multi-select), Notes (rich text).
-- **Chore log:** Name (title), Date (date), Chore (relation to the Chores database), Person (people), Status (select with options for Assigned, Replacement, Reassigned (not checked in) and Missed), Done (checkbox, ticked by members, never written by Chores), Assigned by (rich text).
+- **Chore log:** Name (title), Date (date), Chore (relation to the Chores database), Person (people), Status (select with options for Assigned and Missed), Done (checkbox, ticked by members, never written by Chores), Assigned by (rich text). Options added for earlier versions, such as Replacement and Reassigned (not checked in), can stay; Chores no longer writes them.
+
+### Chore log rows
+
+Chores 1.7.0 and later writes **one Chore log row per chore per meeting day**. Its Name is just the chore (for example "Classroom"), and Person lists everyone doing it that day: a chore that needs two people has one row with both. Chores finds its own rows by their Chore and Date, so renaming a row in Notion changes nothing.
+
+- **Changes:** a replacement, a hand reassignment on Today's chores or Reshuffle chores takes the old person off Person and puts the new one on, on the same row. No row is added or moved to the trash, and Status stays Assigned. Who was replaced is no longer recorded in Notion; Today's chores and Reports still show it.
+- **Done:** one Done box covers everyone on the row. They all get the credit, and all of them can check out at the kiosk. Once a row is ticked Done, nobody on it can be replaced, reassigned or reshuffled.
+- **Missed:** after its day, a row whose Done is still empty says Missed (see Limits).
+- **Members without a Notion account** are left out of Person. Discord and Today's chores still name them.
+- **Unfilled places:** a row lists only the people picked. A chore nobody could be picked for gets no row.
+- **Checklist:** each new row starts with a copy of its chore page's body: paragraphs, headings, bulleted and numbered lists and to-dos, with every to-do unticked. Images, files, embeds, toggles and anything nested under a block are left out. Chores keeps a copy of each body, read again when the chore page changes, so a row made before a change keeps the checklist it started with. Until a chore's body has been read, its rows are made without one.
+- **Upgrade day:** rows already written for the day of the update, one per person, keep working that way until midnight. The new layout starts with the next day's assignment. Rows from earlier days are left as they are, and still get Missed.
+
 
 ### People
 
@@ -65,7 +80,7 @@ Coaches: chores go to members checked in at a required meeting. If someone forgo
 
 ## Privacy
 
-The roster includes minors. Chores sends Notion only chore, date, person and status in the Chore log. No check-in times leave LancerLogin. Logs and job results carry counts and codes, never names.
+The roster includes minors. Chores sends Notion only chore, date, people, status and the chore's own checklist in the Chore log. No check-in times leave LancerLogin. Logs and job results carry counts and codes, never names.
 
 ## Limits
 
@@ -73,11 +88,13 @@ The roster includes minors. Chores sends Notion only chore, date, person and sta
 - **The Chores database is read from Notion every 3 hours,** and again before a day's pass when that copy is over 6 hours old. **Refresh from Notion** on the Chores card reads it at once, for example after ticking Active on a new chore; the card shows when it was last read. Only chores with Active ticked are used.
 - **Fair picking counts from Attendance's reporting start date** (Settings > Attendance > Configuration); blank means all history. Chores has no season date of its own.
 - **Only required meetings get chores.** A day without one is skipped.
-- **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's log.
-- **Members without a Notion match are still assigned**, with Person left empty; Today's chores lists them.
-- **Post updated list** on Today's chores replies to the day's post with the chores as they stand after replacements and reassignments. It pings only members whose chore no earlier post or reply announced that day.
-- **Missed chores:** after its day, a chore whose Done is still empty says Missed in the Chore log, within 5 minutes of local midnight. Ticking Done later still counts as credit, and Chores puts the Status back to Assigned or Replacement within 5 minutes. Only the last 30 days are marked; a row deleted from the log is skipped. Installations verified before 1.6.0 need the Missed option added to the Status column (Settings > Chores) first.
-- **Reshuffle chores** on Today's chores gives every chore not yet Done to members checked in now, members without a chore first. Those chores start fresh: their Chore log rows, including earlier Reassigned ones, go to Notion's trash, everyone picked is Assigned, and Discord gets the updated list. Today only: a week crew isn't changed.
+- **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's Chore log for a row with the same Chore and Date.
+- **The day's Discord post stays current.** It goes out as soon as chores are assigned. Once the Chore log rows exist, it is edited so each chore links to its row, and it ends with "Updated 3:45 PM". After a replacement, hand reassignment or reshuffle, the post is edited to show who has each chore now, then a reply mentions only the members newly given a chore, with no other text. Members without a Discord account aren't pinged, and if nobody new has one there is no reply. An edit never pings anyone. If the post was deleted or can't be edited, the change goes out as a reply with the whole list instead. Only names and mentions, chores and their links are posted; never check-in times.
+- **Members without a Notion match are still assigned**, and left out of Person on their chore's row; Today's chores lists them.
+- **Today's chores has no Post updated list** any more: the day's post is kept current on its own.
+- **Missed chores:** after its day, a Chore log row whose Done is still empty says Missed, within 5 minutes of local midnight. Ticking Done later still counts as credit for everyone on the row, and Chores puts the Status back to Assigned within 5 minutes. Only the last 30 days are marked; a row deleted from the log is skipped. Installations verified before 1.6.0 need the Missed option added to the Status column (Settings > Chores) first.
+- **Checklist copies** are read one chore page at a time, every 5 minutes while one is due, and a page that can't be read is tried again 3 hours later.
+- **Reshuffle chores** on Today's chores gives every chore not yet Done to members checked in now, members without a chore first. Those chores start fresh: everyone picked is Assigned, each chore's row gets its new people in Person, and the Discord post is updated with a reply pinging the new holders. Today only: a week crew isn't changed.
 
 ## Development
 

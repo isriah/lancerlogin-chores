@@ -27,10 +27,10 @@ test("package.json, the manifest and plugin-release.json agree", () => {
   assert.equal(manifest.setup.version, 1, "Core cannot update an installed module's setup version, so raising it locks setup");
 });
 
-test("Notion: the two bindings with only the operations Chores calls, user lookup, no email and no People database", () => {
+test("Notion: the two bindings with only the operations Chores calls (a chore's checklist read with pages.content), user lookup, no email and no People database", () => {
   assert.deepEqual(manifest.notion.users, ["retrieve"]);
   assert.deepEqual(manifest.notion.bindings.map((binding) => [binding.id, binding.required, binding.kind, [...binding.operations]]), [
-    ["chores", true, "data_source", ["retrieve", "query"]],
+    ["chores", true, "data_source", ["retrieve", "query", "pages.content"]],
     ["log", true, "data_source", ["retrieve", "query", "pages.create", "pages.retrieve", "pages.update", "pages.trash"]],
   ]);
   for (const binding of manifest.notion.bindings) {
