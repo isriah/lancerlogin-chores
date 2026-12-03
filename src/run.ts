@@ -2,6 +2,11 @@
 // reassignment, and save the result. Planning is local (no Notion, no Discord), so it fits one request or job slice; the
 // job delivers to Notion and Discord afterwards. Every pass is one D1 batch that starts with a plain INSERT of its run
 // row, so a second run of the same pass fails that INSERT and the whole batch rolls back: a pass happens at most once.
+//
+// Chore log layout (1.7.0): a day planned from now on has one Chore log row per chore (chores_log_rows), with every holder in
+// Person, and its assignment rows have no Notion page of their own. Each change of a chore's holders bumps its row's
+// people_rev, which the job writes to Notion, and queues an update of the day's Discord post. A day planned before keeps
+// the one-row-per-person layout (log_layout 'person') until it ends.
 import { expectedMembersForDay, listActiveRosterWithLabels, meetingsOnLocalDate, presentMembersForDay, type D1Database } from "@lancerlogin/module-sdk/api";
 import { readSettings, seasonStart, type Settings } from "./admin.ts";
 import { event, installationId, type Database, type Statement } from "./http.ts";
@@ -82,19 +87,74 @@ export async function daysAssigned(db: Database, day: Pick<Day, "date" | "season
   return assignedDays((rows.results ?? []).map((row) => ({ ...row, dryRun: row.dryRun === 1, done: row.done === 1 })), day.seasonStart, day.date);
 }
 
-export type PassResult = { readonly ok: true } | { readonly ok: false; readonly code: "already_run" | "not_assigned" | "attendance_unavailable" | "no_meeting" | "no_chores" };
+export type PassResult = { readonly ok: true } | { readonly ok: false; readonly code: "already_run" | "not_assigned" | "attendance_unavailable" | "no_meeting" | "no_chores" | "done_stale" };
+
+/**
+ * A shared-layout day's Done state: the chores whose Chore log row is ticked Done (ticked per row, so an unfilled place on
+ * a ticked chore is ticked too), and whether the Done copy is fresh enough to change anyone's chore. Nobody on a ticked row
+ * is replaced, reassigned or reshuffled, and nobody is added to it.
+ */
+export async function doneState(db: Database, date: string, now: number): Promise<{ ticked: ReadonlySet<string>; fresh: boolean }> {
+  const [rows, sync] = await Promise.all([
+    db.prepare("SELECT chore_page_id AS choreId,done,notion_page_id AS pageId FROM chores_log_rows WHERE installation_id=? AND run_date=?").bind(installationId, date).all<{ choreId: string; done: number; pageId: string | null }>(),
+    db.prepare("SELECT finished_ms AS finishedMs FROM chores_sync WHERE installation_id=? AND stream='done'").bind(installationId).first<{ finishedMs: number | null }>(),
+  ]);
+  const logs = rows.results ?? [];
+  return { ticked: new Set(logs.filter((row) => row.done === 1).map((row) => row.choreId)), fresh: !logs.some((row) => row.pageId) || (sync?.finishedMs ?? 0) >= now - reshuffleDoneMs };
+}
 
 const runExists = async (db: Database, date: string, pass: "assign" | "reassign", dryRun: boolean) =>
   Boolean(await db.prepare("SELECT 1 AS present FROM chores_runs WHERE installation_id=? AND run_date=? AND pass=? AND dry_run=?").bind(installationId, date, pass, dryRun ? 1 : 0).first());
 
 const insertRun = (db: Database, values: { date: string; pass: "assign" | "reassign"; dryRun: boolean; status: string; skipReason?: string; trigger: string; actor: string | null; seed: string | null; presence?: string[]; shortfall?: number; discord: "none" | "pending"; now: number }) =>
-  db.prepare("INSERT INTO chores_runs(installation_id,run_date,pass,dry_run,status,skip_reason,trigger,actor_user_id,rng_seed,presence_json,shortfall,discord_state,discord_nonce,created_ms,updated_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+  db.prepare("INSERT INTO chores_runs(installation_id,run_date,pass,dry_run,status,skip_reason,trigger,actor_user_id,rng_seed,presence_json,shortfall,discord_state,discord_nonce,log_layout,created_ms,updated_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'chore',?,?)")
     .bind(installationId, values.date, values.pass, values.dryRun ? 1 : 0, values.status, values.skipReason ?? null, values.trigger, values.actor, values.seed, values.presence ? JSON.stringify(values.presence) : null, values.shortfall ?? 0, values.discord, values.discord === "pending" ? crypto.randomUUID().replaceAll("-", "").slice(0, 25) : null, values.now, values.now);
 
-const insertAssignment = (db: Database, values: { date: string; dryRun: boolean; choreId: string; choreName: string; slot: number; memberId: string | null; memberName: string | null; status: "assigned" | "replacement" | "unfilled"; now: number }) =>
+/** A day in the shared Chore log layout (one row per chore): its assignment run was planned by 1.7.0 or later. */
+export async function sharedDay(db: Database, date: string, dryRun = false): Promise<boolean> {
+  const run = await db.prepare("SELECT log_layout AS layout FROM chores_runs WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=?").bind(installationId, date, dryRun ? 1 : 0).first<{ layout: string }>();
+  return run?.layout === "chore";
+}
+
+/** An assignment row's Notion state: on a shared-layout day the chore's Chore log row carries the holder, not a row of its own. */
+const holderState = (dryRun: boolean, shared: boolean) => dryRun || shared ? "skipped" : "pending";
+
+const insertAssignment = (db: Database, values: { date: string; dryRun: boolean; shared: boolean; choreId: string; choreName: string; slot: number; memberId: string | null; memberName: string | null; status: "assigned" | "replacement" | "unfilled"; now: number }) =>
   db.prepare("INSERT INTO chores_assignments(installation_id,id,run_date,dry_run,chore_page_id,chore_name,slot,member_id,member_name,status,notion_state,created_ms,updated_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
     .bind(installationId, crypto.randomUUID(), values.date, values.dryRun ? 1 : 0, values.choreId, values.choreName, values.slot, values.memberId, values.memberName, values.status,
-      values.dryRun || values.status === "unfilled" ? "skipped" : "pending", values.now, values.now);
+      values.status === "unfilled" ? "skipped" : holderState(values.dryRun, values.shared), values.now, values.now);
+
+/**
+ * The chore's holders changed on a shared-layout day: its Chore log row needs Person written again (people_rev moves on),
+ * and a chore that has a holder but no row yet gets one. A chore nobody holds gets no new row; one that has a row keeps it,
+ * and its Person is emptied. Placed after the batch's changes, so the holder check sees them.
+ */
+export function touchLogRow(db: Database, values: { date: string; choreId: string; choreName: string; now: number }): Statement[] {
+  return [
+    db.prepare("UPDATE chores_log_rows SET people_rev=people_rev+1,notion_state=CASE WHEN notion_state='skipped' THEN 'pending' ELSE notion_state END,updated_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=?")
+      .bind(values.now, installationId, values.date, values.choreId),
+    db.prepare(`INSERT OR IGNORE INTO chores_log_rows(installation_id,run_date,chore_page_id,chore_name,notion_state,people_rev,created_ms,updated_ms) SELECT ?,?,?,?,'pending',1,?,?
+      WHERE EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND chore_page_id=? AND status IN ('assigned','replacement') AND member_id IS NOT NULL)`)
+      .bind(installationId, values.date, values.choreId, values.choreName.slice(0, 200), values.now, values.now, installationId, values.date, values.choreId),
+  ];
+}
+
+/**
+ * Keep the day's Discord post current after a change on a shared-layout day: one update waits in chores_events (kind
+ * list.discord_pending) and the job edits the post, then replies pinging members newly given a chore. Queued only while
+ * the post is out or still going out, and only one at a time: a waiting update reads the rows when it runs. `guard` is an
+ * extra condition, such as the change having happened.
+ */
+export function queueUpdate(db: Database, values: { date: string; actor: string | null; now: number; guard?: { sql: string; bindings: unknown[] } }): Statement {
+  return db.prepare(`INSERT INTO chores_events(installation_id,id,kind,actor_user_id,run_date,detail_json,created_ms) SELECT ?,?,'list.discord_pending',?,?,?,?
+    WHERE EXISTS (SELECT 1 FROM chores_runs WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND discord_state IN ('pending','uncertain','sent'))
+    AND NOT EXISTS (SELECT 1 FROM chores_events WHERE installation_id=? AND kind='list.discord_pending' AND run_date=?)${values.guard ? ` AND ${values.guard.sql}` : ""}`)
+    .bind(installationId, crypto.randomUUID(), values.actor, values.date, JSON.stringify({ date: values.date }), values.now, installationId, values.date, installationId, values.date, ...(values.guard?.bindings ?? []));
+}
+
+/** One touchLogRow per chore that changed. */
+const touchChores = (db: Database, date: string, rows: readonly { choreId: string; choreName: string }[], now: number): Statement[] =>
+  [...new Map(rows.map((row) => [row.choreId, row])).values()].flatMap((row) => touchLogRow(db, { date, choreId: row.choreId, choreName: row.choreName, now }));
 
 /** Whether the run should post to Discord: live, with a channel chosen. */
 const posts = (settings: Settings) => !settings.dryRun && Boolean(settings.discordChannelId);
@@ -132,7 +192,9 @@ export async function assignPass(db: Database, day: Day, trigger: "schedule" | "
     insertRun(db, { date: day.date, pass: "assign", dryRun, status: dryRun ? "done" : "planned", trigger, actor, seed, shortfall: plan.slots.filter((slot) => slot.status === "unfilled").length, discord: posts(day.settings) ? "pending" : "none", now }),
     ...plan.newCrew.map((holder) => db.prepare("INSERT OR IGNORE INTO chores_crew(installation_id,period_key,dry_run,chore_page_id,slot,member_id,member_name,created_ms) VALUES (?,?,?,?,?,?,?,?)")
       .bind(installationId, key, dryRun ? 1 : 0, holder.choreId, holder.slot, holder.memberId, holder.memberName, now)),
-    ...plan.slots.map((slot) => insertAssignment(db, { date: day.date, dryRun, ...slot, now })),
+    ...plan.slots.map((slot) => insertAssignment(db, { date: day.date, dryRun, shared: true, ...slot, now })),
+    // One Chore log row per chore somebody was picked for. A chore nobody was picked for gets none.
+    ...(dryRun ? [] : touchChores(db, day.date, plan.slots.filter((slot) => slot.memberId), now)),
     event(db, "pass.assign", now, { actor: actor ?? undefined, detail: { date: day.date, dryRun, trigger, slots: plan.slots.length } }),
   ];
   try { await db.batch(statements); }
@@ -171,10 +233,10 @@ type Taker = { readonly memberId: string; readonly date: string; readonly dryRun
 const memberFree = "NOT EXISTS (SELECT 1 FROM chores_assignments h WHERE h.installation_id=? AND h.run_date=? AND h.dry_run=? AND h.member_id=? AND h.status IN ('assigned','replacement'))";
 
 /** A replacement row, inserted only while its member holds no live chore today and its slot is free. */
-const insertTaker = (db: Database, id: string, values: { date: string; dryRun: boolean; choreId: string; choreName: string; slot: number; memberId: string; memberName: string; now: number; status?: "replacement" | "assigned" }) =>
+const insertTaker = (db: Database, id: string, values: { date: string; dryRun: boolean; shared: boolean; choreId: string; choreName: string; slot: number; memberId: string; memberName: string; now: number; status?: "replacement" | "assigned" }) =>
   db.prepare(`INSERT INTO chores_assignments(installation_id,id,run_date,dry_run,chore_page_id,chore_name,slot,member_id,member_name,status,notion_state,created_ms,updated_ms)
     SELECT ?,?,?,?,?,?,?,?,?,'${values.status ?? "replacement"}',?,?,? WHERE ${memberFree} AND NOT EXISTS (SELECT 1 FROM chores_assignments s WHERE s.installation_id=? AND s.run_date=? AND s.dry_run=? AND s.chore_page_id=? AND s.slot=? AND s.status IN ('assigned','replacement','unfilled'))`)
-    .bind(installationId, id, values.date, values.dryRun ? 1 : 0, values.choreId, values.choreName, values.slot, values.memberId, values.memberName, values.dryRun ? "skipped" : "pending", values.now, values.now,
+    .bind(installationId, id, values.date, values.dryRun ? 1 : 0, values.choreId, values.choreName, values.slot, values.memberId, values.memberName, holderState(values.dryRun, values.shared), values.now, values.now,
       installationId, values.date, values.dryRun ? 1 : 0, values.memberId,
       installationId, values.date, values.dryRun ? 1 : 0, values.choreId, values.slot);
 
@@ -196,32 +258,43 @@ export async function replacementPass(db: Database, day: Day, trigger: "schedule
   if (!await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "not_assigned" };
   if (await runExists(db, day.date, "reassign", dryRun)) return { ok: false, code: "already_run" };
   if (!day.meetings || !day.presenceKnown) return { ok: false, code: "attendance_unavailable" };
-  const [rows, days] = await Promise.all([liveHoldings(db, day.date, dryRun), daysAssigned(db, day)]);
+  const [rows, days, shared, state] = await Promise.all([liveHoldings(db, day.date, dryRun), daysAssigned(db, day), sharedDay(db, day.date, dryRun), doneState(db, day.date, now)]);
+  // A stale Done copy waits: a chore just ticked Done must not have its people changed. The job tries again later.
+  if (shared && !state.fresh) return { ok: false, code: "done_stale" };
   const seed = crypto.randomUUID();
-  const plan = planReplacement({ holdings: holdings(rows), present: day.present, eligible: day.eligible, assignedDays: days, seed });
+  // A chore ticked Done keeps everyone on its row, checked in or not.
+  const present = shared ? new Set([...day.present, ...rows.filter((row) => state.ticked.has(row.choreId) && row.memberId).map((row) => row.memberId!)]) : day.present;
+  const plan = planReplacement({ holdings: holdings(rows), present, eligible: day.eligible, assignedDays: days, seed });
   const byId = new Map(rows.map((row) => [row.id, row]));
   const statements: Statement[] = [];
   let changed = 0, shortfall = 0;
+  const touched: HoldingRow[] = [];
   for (const item of plan) {
     const row = byId.get(item.assignmentId)!;
     if (item.outcome === "kept" || row.status === "unfilled" || row.memberId === null) continue;
-    changed++;
+    changed++; touched.push(row);
     if (item.replacement) {
       const taker = { memberId: item.replacement.memberId, date: day.date, dryRun };
       statements.push(
         retire(db, row, now, taker),
-        insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, now }),
+        insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, shared, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: item.replacement.memberId, memberName: item.replacement.name, now }),
         // If someone hand-assigned the replacement a chore meanwhile, the two statements above did nothing: the absent holder
         // still comes off and the slot is left unfilled, as when nobody is free. Neither runs once the holder was retired above.
         retireIfTaken(db, row, now, taker),
         insertUnfilledIfFree(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, now }),
       );
-    } else { shortfall++; statements.push(retire(db, row, now), insertAssignment(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: null, memberName: null, status: "unfilled", now })); }
+    } else { shortfall++; statements.push(retire(db, row, now), insertAssignment(db, { date: day.date, dryRun, shared, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: null, memberName: null, status: "unfilled", now })); }
+  }
+  // Shared layout: the changed chores' rows get their new Person, and the post is edited with a ping reply, not a reply
+  // naming who replaced whom.
+  if (shared && changed && !dryRun) {
+    statements.push(...touchChores(db, day.date, touched, now));
+    if (posts(day.settings)) statements.push(queueUpdate(db, { date: day.date, actor, now }));
   }
   // The planned shortfall misses a slot left unfilled by the fallback above: count what this pass actually left unfilled.
   if (changed) statements.push(db.prepare("UPDATE chores_runs SET shortfall=(SELECT COUNT(*) FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=? AND status='unfilled' AND created_ms=?) WHERE installation_id=? AND run_date=? AND pass='reassign' AND dry_run=?")
     .bind(installationId, day.date, dryRun ? 1 : 0, now, installationId, day.date, dryRun ? 1 : 0));
-  statements.unshift(insertRun(db, { date: day.date, pass: "reassign", dryRun, status: dryRun ? "done" : "planned", trigger, actor, seed, presence: [...day.present].sort(), shortfall, discord: changed && posts(day.settings) ? "pending" : "none", now }));
+  statements.unshift(insertRun(db, { date: day.date, pass: "reassign", dryRun, status: dryRun ? "done" : "planned", trigger, actor, seed, presence: [...day.present].sort(), shortfall, discord: changed && !shared && posts(day.settings) ? "pending" : "none", now }));
   statements.push(event(db, "pass.reassign", now, { actor: actor ?? undefined, detail: { date: day.date, dryRun, trigger, changed, shortfall } }));
   try { await db.batch(statements); }
   catch (error) { if (await runExists(db, day.date, "reassign", dryRun)) return { ok: false, code: "already_run" }; throw error; }
@@ -247,14 +320,18 @@ export async function reshufflePass(db: Database, day: Day, actor: string, now: 
   const dryRun = day.settings.dryRun;
   if (!await runExists(db, day.date, "assign", dryRun)) return { ok: false, code: "not_assigned" };
   if (!day.meetings || !day.presenceKnown) return { ok: false, code: "attendance_unavailable" };
-  const [rows, days, doneSync] = await Promise.all([
+  const [rows, days, doneSync, shared, logged, state] = await Promise.all([
     liveHoldings(db, day.date, dryRun), daysAssigned(db, day),
     db.prepare("SELECT finished_ms AS finishedMs FROM chores_sync WHERE installation_id=? AND stream='done'").bind(installationId).first<{ finishedMs: number | null }>(),
+    sharedDay(db, day.date, dryRun),
+    db.prepare("SELECT 1 AS present FROM chores_log_rows WHERE installation_id=? AND run_date=? AND notion_page_id IS NOT NULL LIMIT 1").bind(installationId, day.date).first(),
+    doneState(db, day.date, now),
   ]);
-  // Every Done row stays, with or without a member (one removed from the roster keeps the slot; it can't be moved).
-  const kept = new Set(rows.filter((row) => row.done === 1).map((row) => row.id));
+  // Every Done row stays, with or without a member (one removed from the roster keeps the slot; it can't be moved). On a
+  // shared-layout day, every place on a chore whose row is ticked stays, an unfilled one included.
+  const kept = new Set(rows.filter((row) => row.done === 1 || shared && state.ticked.has(row.choreId)).map((row) => row.id));
   if (rows.length === kept.size) return { ok: false, code: "nothing_to_reshuffle" };
-  if (rows.some((row) => row.notionPageId) && (doneSync?.finishedMs ?? 0) < now - reshuffleDoneMs) return { ok: false, code: "done_stale" };
+  if ((logged || rows.some((row) => row.notionPageId)) && (doneSync?.finishedMs ?? 0) < now - reshuffleDoneMs) return { ok: false, code: "done_stale" };
   const plan = planReshuffle({ holdings: holdings(rows), present: day.present, eligible: day.eligible, assignedDays: days, seed: crypto.randomUUID(), kept });
   const byId = new Map(rows.map((row) => [row.id, row]));
   // Who takes each slot that changes. A slot whose holder drew it again stays, unless it was a Replacement row: that one
@@ -284,11 +361,13 @@ export async function reshufflePass(db: Database, day: Day, actor: string, now: 
         .bind(now, installationId, row.id, row.status),
     ]);
   const on: Statement[] = moving.flatMap(({ row, taker }) => [
-    ...(taker ? [insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: taker.memberId, memberName: taker.name, now, status: "assigned" })] : []),
+    ...(taker ? [insertTaker(db, crypto.randomUUID(), { date: day.date, dryRun, shared, choreId: row.choreId, choreName: row.choreName, slot: row.slot, memberId: taker.memberId, memberName: taker.name, now, status: "assigned" })] : []),
     // Nobody left, or the taker got a chore by hand meanwhile: the slot is unfilled. Does nothing when the slot is held.
     insertUnfilledIfFree(db, { date: day.date, dryRun, choreId: row.choreId, choreName: row.choreName, slot: row.slot, now }),
   ]);
-  const statements = [...history, ...off, ...on, event(db, "pass.reshuffle", now, { actor, detail: { date: day.date, planned: moving.length, kept: kept.size } })];
+  // Shared layout: each chore that changed keeps its Chore log row, with Person written again.
+  const touch = shared && !dryRun ? touchChores(db, day.date, moving.map(({ row }) => row), now) : [];
+  const statements = [...history, ...off, ...on, ...touch, event(db, "pass.reshuffle", now, { actor, detail: { date: day.date, planned: moving.length, kept: kept.size } })];
   // The updated list, when the day's post is out or still to go out (the list waits for it), unless one is already waiting:
   // that one reads the rows when it sends. A list being sent right now doesn't count, so these changes get their own.
   if (posts(day.settings)) statements.push(db.prepare(`INSERT INTO chores_events(installation_id,id,kind,actor_user_id,run_date,detail_json,created_ms) SELECT ?,?,'list.discord_pending',?,?,?,? WHERE EXISTS (SELECT 1 FROM chores_runs WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND discord_state IN ('pending','uncertain','sent'))
@@ -324,18 +403,26 @@ export async function reassignSlot(db: Database, day: Day, input: { assignmentId
   const found = await slotOptions(db, day, input.assignmentId);
   if (!found) return { ok: false, code: "not_found", reason: "This chore is no longer on today's list." };
   if (found.row.memberId !== input.expectedMemberId) return { ok: false, code: "stale", reason: "Someone else changed this chore." };
+  const dryRun = day.settings.dryRun;
+  const [shared, state] = await Promise.all([sharedDay(db, day.date, dryRun), doneState(db, day.date, now)]);
+  if (shared && (found.row.done === 1 || state.ticked.has(found.row.choreId))) return { ok: false, code: "stale", reason: "This chore is ticked Done in Notion, so nobody on it can be reassigned." };
+  if (shared && !state.fresh) return { ok: false, code: "stale", reason: "Chores hasn't copied Done from Notion in the last 15 minutes, so it can't tell whether this chore is finished. Try again in a few minutes." };
   const choice = found.options.find((option) => option.memberId === input.memberId);
   if (!choice) return { ok: false, code: "stale", reason: "That member is no longer available: they checked out or took another chore." };
-  const dryRun = day.settings.dryRun;
   const id = crypto.randomUUID();
   const taker = { memberId: choice.memberId, date: day.date, dryRun };
   const detail = JSON.stringify({ date: day.date, dryRun, slot: found.row.slot, chore: found.row.choreId, from: found.row.memberId, to: choice.memberId });
   const statements = [
     retire(db, found.row, now, taker),
-    insertTaker(db, id, { date: day.date, dryRun, choreId: found.row.choreId, choreName: found.row.choreName, slot: found.row.slot, memberId: choice.memberId, memberName: choice.name, now }),
-    // Discord gets a reply naming the change; the job sends it. IDs only in the event, written only if the move happened.
+    insertTaker(db, id, { date: day.date, dryRun, shared, choreId: found.row.choreId, choreName: found.row.choreName, slot: found.row.slot, memberId: choice.memberId, memberName: choice.name, now }),
+    // Old layout: Discord gets a reply naming the change; the job sends it. Shared layout: the post is edited and the new
+    // holder pinged in a reply. IDs only in the event, written only if the move happened.
     db.prepare("INSERT INTO chores_events(installation_id,id,kind,actor_user_id,detail_json,created_ms) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND id=?)")
-      .bind(installationId, crypto.randomUUID(), posts(day.settings) ? "reassign.slot.discord_pending" : "reassign.slot", actor, detail, now, installationId, id),
+      .bind(installationId, crypto.randomUUID(), posts(day.settings) && !shared ? "reassign.slot.discord_pending" : "reassign.slot", actor, detail, now, installationId, id),
+    ...(shared && !dryRun ? [
+      ...touchLogRow(db, { date: day.date, choreId: found.row.choreId, choreName: found.row.choreName, now }),
+      ...(posts(day.settings) ? [queueUpdate(db, { date: day.date, actor, now, guard: { sql: "EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=? AND id=?)", bindings: [installationId, id] } })] : []),
+    ] : []),
   ];
   let results: { meta?: { changes?: number } }[];
   try { results = await db.batch(statements); }

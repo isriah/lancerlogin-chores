@@ -1,5 +1,6 @@
 // Discord through Core's shared connection (`services.discord`): the channel list for settings, one channel's current name,
-// and the chores post with its reply. Chores keeps no Discord token. Every post names exactly the users it may ping.
+// and the chores post: sent once, then edited to stay current, with a reply that pings only members newly given a chore.
+// Chores keeps no Discord token. Every message names exactly the users it may ping; an edit pings no one.
 
 import { validNotionUrl } from "./notion.ts";
 
@@ -62,7 +63,7 @@ export type ReplyChange = { readonly choreName: string; readonly replacement: Po
 /** Discord escapes: a name or chore can't add formatting, mentions or links. */
 const escape = (text: string) => text.replace(/[\\*_~`|>\[\]()<@#:]/g, (character) => `\\${character}`).replace(/\s+/g, " ").trim();
 const person = (item: PostPerson) => item.discordUserId && /^\d{17,20}$/.test(item.discordUserId) ? `<@${item.discordUserId}>` : escape(item.name);
-/** A chore's Notion page as a link. Any Notion host counts: workspaces now get app.notion.com links. */
+/** A chore's Chore log row as a link. Any Notion host counts: workspaces now get app.notion.com links. */
 const chore = (name: string, url: string | null) => {
   const safe = validNotionUrl(url);
   return safe && !/[<>\s]/.test(safe) ? `[${escape(name)}](<${safe}>)` : escape(name);
@@ -78,11 +79,20 @@ export function postTitle(date: string): string {
 /** The updated list's title: "Chores – Mon Nov 30 (updated)". */
 export const updatedTitle = (date: string) => `${postTitle(date)} (updated)`;
 
+/** The last line of a post edited after it was first sent: "Updated 3:45 PM", in the installation's time zone. */
+export function updatedLine(ms: number, zone: string): string {
+  let time: string;
+  try { time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: zone }).format(ms); }
+  catch { time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(ms); }
+  return `Updated ${time.replace(/ /g, " ")}`;
+}
+
 /**
- * The assignment post, or an updated list with `title`. Discord's 2000-character limit is kept by shortening the list with
- * "…N more chores". Only people with a Discord user ID are mentioned; an updated list leaves it off people already pinged.
+ * The assignment post, or an updated list with `title`, and an optional last line (`footer`). Discord's 2000-character limit
+ * is kept by shortening the list with "…N more chores". Only people with a Discord user ID are mentioned; an updated list
+ * leaves it off people already pinged.
  */
-export function assignmentPost(date: string, lines: readonly PostLine[], title = postTitle(date)): { content: string; users: string[] } {
+export function assignmentPost(date: string, lines: readonly PostLine[], title = postTitle(date), footer?: string): { content: string; users: string[] } {
   const users = new Set<string>();
   const rendered = lines.map((line) => {
     for (const item of line.people) if (item.discordUserId && /^\d{17,20}$/.test(item.discordUserId)) users.add(item.discordUserId);
@@ -90,7 +100,13 @@ export function assignmentPost(date: string, lines: readonly PostLine[], title =
     const missing = line.unfilled ? `${people ? " · " : ""}${line.unfilled} unfilled` : "";
     return `• ${chore(line.choreName, line.url)} – ${people}${missing}`;
   });
-  return { content: fit(`**${title}**`, rendered), users: [...users] };
+  return { content: fit(`**${title}**`, rendered, footer), users: [...users] };
+}
+
+/** The reply after a change: only the mentions of members newly given a chore, and nothing else. */
+export function mentionsReply(users: readonly string[]): { content: string; users: string[] } | undefined {
+  const valid = [...new Set(users.filter((id) => /^\d{17,20}$/.test(id)))].slice(0, 100);
+  return valid.length ? { content: valid.map((id) => `<@${id}>`).join(" "), users: valid } : undefined;
 }
 
 /** The replacement reply: only what changed. Absent members are named, never pinged. */
@@ -105,8 +121,8 @@ export function replacementReply(changes: readonly ReplyChange[], unfilled: read
   return { content: fit("", lines), users: [...users] };
 }
 
-function fit(title: string, lines: readonly string[]): string {
-  const join = (shown: readonly string[], more: number) => [title, ...shown, ...(more ? [`• …${more} more chore${more === 1 ? "" : "s"}`] : [])].filter(Boolean).join("\n");
+function fit(title: string, lines: readonly string[], footer?: string): string {
+  const join = (shown: readonly string[], more: number) => [title, ...shown, ...(more ? [`• …${more} more chore${more === 1 ? "" : "s"}`] : []), footer ?? ""].filter(Boolean).join("\n");
   for (let shown = lines.length; shown >= 0; shown--) {
     const text = join(lines.slice(0, shown), lines.length - shown);
     if (text.length <= 2000) return text;
@@ -131,4 +147,16 @@ export async function sendMessage(discord: DiscordService, channelId: string, me
   const id = String(body?.id ?? "");
   if (!/^\d{17,20}$/.test(id)) throw new Error("Discord did not return the message");
   return id;
+}
+
+/**
+ * Edit a message Chores sent, in place. Discord never notifies anyone of an edit, and `allowed_mentions` lists nobody, so
+ * an edit pings no one even when it adds a mention. Editing the same content twice is harmless.
+ */
+export async function editMessage(discord: DiscordService, channelId: string, messageId: string, content: string): Promise<void> {
+  const client = await discord.client();
+  await client.request(`/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ content, allowed_mentions: { parse: [], users: [] } }),
+  });
 }

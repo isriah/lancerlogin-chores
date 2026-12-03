@@ -80,6 +80,10 @@ export type Stub = {
   on(match: RegExp, answer: (call: Call) => Response | Promise<Response>): void;
   /** Rows per query page. */
   pageSize: number;
+  /** Each page's top-level body blocks, as Notion returns them from GET /blocks/<id>/children. */
+  readonly blocks: Map<string, any[]>;
+  /** Refuse a create that carries a body with 400, as Notion does for a body it won't take. */
+  refuseChildren: boolean;
   restore(): void;
 };
 
@@ -100,6 +104,8 @@ export function stubNotion(): Stub {
     sources: new Map([[ids.choresSource, choresSource()], [ids.logSource, logSource()], [ids.peopleSource, peopleSource()], [ids.taskSource, taskSource()]]),
     on(match, answer) { overrides.unshift({ match, answer }); },
     pageSize: 100,
+    blocks: new Map(),
+    refuseChildren: false,
     restore() { globalThis.fetch = original; },
   };
   globalThis.fetch = async function (this: unknown, input: unknown, init?: RequestInit) {
@@ -138,6 +144,7 @@ export function stubNotion(): Stub {
       const sourceId = call.body.parent?.data_source_id;
       const source = stub.sources.get(sourceId);
       if (!source || call.body.parent?.type !== "data_source_id") return response({ object: "error", status: 404, code: "object_not_found" }, 404);
+      if (call.body.children && stub.refuseChildren) return response({ object: "error", status: 400, code: "validation_error" }, 400);
       const names = schemaIds(source);
       const properties: Record<string, any> = {};
       for (const [id, value] of Object.entries(call.body.properties as Record<string, any>)) {
@@ -145,7 +152,9 @@ export function stubNotion(): Stub {
         if (!name) return response({ object: "error", status: 400, code: "validation_error" }, 400);
         properties[name] = { id: source.properties[name].id, type: source.properties[name].type, ...stored(value) };
       }
-      const page = { object: "page", id: crypto.randomUUID(), url: "https://app.notion.com/p/created", last_edited_time: new Date().toISOString(), parent: { type: "data_source_id", data_source_id: sourceId }, properties };
+      const pageId = crypto.randomUUID();
+      const page = { object: "page", id: pageId, url: `https://app.notion.com/p/${pageId.replaceAll("-", "")}`, last_edited_time: new Date().toISOString(), parent: { type: "data_source_id", data_source_id: sourceId }, properties };
+      if (call.body.children) stub.blocks.set(page.id, call.body.children);
       stub.pages.set(page.id, page);
       stub.rows.get(sourceId)!.push(page);
       return response(page);
@@ -166,6 +175,11 @@ export function stubNotion(): Stub {
       }
       page.last_edited_time = new Date().toISOString();
       return response(page);
+    }
+    if ((match = line.match(/^GET \/blocks\/([0-9a-f-]{36})\/children\?page_size=(\d+)(?:&start_cursor=.+)?$/))) {
+      if (!stub.pages.has(match[1]!)) return response({ object: "error", status: 404, code: "object_not_found" }, 404);
+      const results = (stub.blocks.get(match[1]!) ?? []).slice(0, Number(match[2]));
+      return response({ object: "list", results, has_more: false, next_cursor: null });
     }
     if ((match = line.match(/^GET \/users\/([0-9a-f-]{36})$/))) {
       if (match[1] === botUser) return response({ object: "user", id: botUser, type: "bot", name: "Test Bot", bot: {} });

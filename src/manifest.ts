@@ -1,7 +1,7 @@
 // Module definition. It imports nothing, so the plugin's own unit tests can read it without a Core checkout.
 const tables = [
   "chores_settings", "chores_label_rules", "chores_notion", "chores_catalog", "chores_runs", "chores_crew",
-  "chores_assignments", "chores_sync", "chores_events", "chores_gate_events",
+  "chores_assignments", "chores_sync", "chores_events", "chores_gate_events", "chores_log_rows",
 ] as const;
 
 const manifest = {
@@ -18,7 +18,7 @@ const manifest = {
   notion: {
     users: ["retrieve"],
     bindings: [
-      { id: "chores", label: "Chores database", reason: "The list of chores, how many people each needs and the days it runs. Read only.", required: true, kind: "data_source", operations: ["retrieve", "query"], columns: [
+      { id: "chores", label: "Chores database", reason: "The list of chores, how many people each needs and the days it runs, and each chore's checklist. Read only.", required: true, kind: "data_source", operations: ["retrieve", "query", "pages.content"], columns: [
         { id: "name", label: "Name", types: ["title"], required: true, help: "The chore" },
         { id: "area", label: "Area", types: ["select"], required: true, help: "Where in the shop", aliases: ["Location", "Zone"] },
         { id: "active", label: "Active", types: ["checkbox"], required: true, help: "Unticked chores are never picked", aliases: ["Enabled", "In use"] },
@@ -26,15 +26,15 @@ const manifest = {
         { id: "days", label: "Days", types: ["multi_select"], required: true, help: "The weekdays it runs", aliases: ["Weekdays", "Day"] },
         { id: "notes", label: "Notes", types: ["rich_text"], required: true, help: "Shown with the chore", aliases: ["Description", "Instructions"] },
       ] },
-      { id: "log", label: "Chore log database", reason: "One row per person per chore per day. Chores adds and updates rows, and removes only its own test row.", required: true, kind: "data_source", operations: ["retrieve", "query", "pages.create", "pages.retrieve", "pages.update", "pages.trash"], columns: [
+      { id: "log", label: "Chore log database", reason: "One row per chore per day, with everyone on it. Chores adds and updates rows, and removes only its own test row.", required: true, kind: "data_source", operations: ["retrieve", "query", "pages.create", "pages.retrieve", "pages.update", "pages.trash"], columns: [
         { id: "name", label: "Name", types: ["title"], required: true, help: "The row's title" },
         { id: "date", label: "Date", types: ["date"], required: true, help: "The day of the chore" },
         { id: "chore", label: "Chore", types: ["relation"], required: true, help: "Must relate to the Chores database", relatesTo: "chores" },
-        { id: "person", label: "Person", types: ["people"], required: true, help: "Who is assigned", aliases: ["Assignee", "Member", "Who"] },
+        { id: "person", label: "Person", types: ["people"], required: true, help: "Everyone assigned to the chore that day", aliases: ["Assignee", "Member", "Who"] },
         { id: "status", label: "Status", types: ["select"], required: true, help: "Chores writes the options below", options: [
-          { id: "assigned", label: "Assigned" }, { id: "replacement", label: "Replacement" }, { id: "reassigned", label: "Reassigned (not checked in)", aliases: ["Reassigned"] }, { id: "missed", label: "Missed", aliases: ["Not done", "Missed chore"] },
+          { id: "assigned", label: "Assigned" }, { id: "missed", label: "Missed", aliases: ["Not done", "Missed chore"] },
         ] },
-        { id: "done", label: "Done", types: ["checkbox"], required: true, help: "Members tick it in Notion; Chores only reads it", aliases: ["Completed", "Finished"] },
+        { id: "done", label: "Done", types: ["checkbox"], required: true, help: "Ticked in Notion for everyone on the row; Chores only reads it", aliases: ["Completed", "Finished"] },
         { id: "assignedBy", label: "Assigned by", types: ["rich_text"], required: true, help: "Who or what made the assignment" },
       ] },
     ],
@@ -116,11 +116,12 @@ const manifest = {
   // Version 2 (v1.1.0) adds the meeting-relative schedule to chores_settings; older backups restore on fixed times.
   // Version 3 (v1.2.0) adds the kiosk notice and gate; older backups restore with the notice on and the gate off.
   // Version 4 (v1.3.0) adds the pairing switch; older backups restore with pairing on.
-  // Version 5 (v1.3.0) retires dry-run; an older backup that was in dry-run restores with Chores off.
+  // Version 5 (v1.3.0) retires dry-run; an older backup that was in dry-run restores with Chores off. The shared Chore log rows
+  // (v1.7.0) change no backed-up table, so the version stays 5.
   backup: {
     version: 5,
     tables: ["chores_settings", "chores_label_rules"],
-    nonPortableTables: ["chores_notion", "chores_catalog", "chores_runs", "chores_crew", "chores_assignments", "chores_sync", "chores_events", "chores_gate_events"],
+    nonPortableTables: ["chores_notion", "chores_catalog", "chores_runs", "chores_crew", "chores_assignments", "chores_sync", "chores_events", "chores_gate_events", "chores_log_rows"],
   },
   lifecycle: {
     cleanupTargets: [
@@ -129,9 +130,11 @@ const manifest = {
       "platform_module_setup_progress:chores", "platform_module_assignments:chores",
       // Appended in v1.2.0: Core keeps deletion progress by position.
       "chores_gate_events",
+      // Appended in v1.7.0.
+      "chores_log_rows",
     ],
   },
-  deletedData: ["Chores settings and label rules, the checked layouts of its Notion databases and the Person-write check result, the chores catalogue copy, runs, crews and assignments, sync state, the Chores event log and the kiosk gate log. Nothing in Notion is deleted."],
+  deletedData: ["Chores settings and label rules, the checked layouts of its Notion databases and the Person-write check result, the chores catalogue copy (with its copies of the chore checklists), runs, crews, assignments and the record of each day's Chore log rows, sync state, the Chores event log and the kiosk gate log. Nothing in Notion is deleted."],
 } as const;
 
 export default manifest;

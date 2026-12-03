@@ -144,6 +144,9 @@ export function createDiscord() {
     ] as any[],
     hidden: new Set<string>(),
     sent: [] as { channelId: string; body: any; id: string }[],
+    /** Edits of sent messages, in order, and the messages deleted in Discord (an edit of one is refused with 404). */
+    edits: [] as { channelId: string; messageId: string; body: any }[],
+    deleted: new Set<string>(),
     requests: [] as string[],
     fail: undefined as ((method: string, path: string) => DiscordError | undefined) | undefined,
   };
@@ -166,6 +169,13 @@ export function createDiscord() {
             const id = String(920000000000000000n + BigInt(state.nextId++));
             state.sent.push({ channelId: match[1]!, body: JSON.parse(String(init.body)), id });
             return { body: { id } };
+          }
+          if (method === "PATCH" && (match = path.match(/^\/channels\/(\d+)\/messages\/(\d+)$/))) {
+            const message = state.sent.find((item) => item.id === match![2] && item.channelId === match![1]);
+            if (!message || state.deleted.has(message.id)) throw new DiscordError(404);
+            const body = JSON.parse(String(init.body));
+            state.edits.push({ channelId: match[1]!, messageId: match[2]!, body });
+            return { body: { id: message.id, content: body.content } };
           }
           throw new DiscordError(404);
         },

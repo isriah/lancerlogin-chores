@@ -38,7 +38,8 @@ export type SourceSchema<Field extends string> = {
 const declaredColumns = (binding: BindingId) => (manifest.notion.bindings.find((item) => item.id === binding)!.columns ?? []) as readonly { readonly id: string; readonly label: string; readonly options?: readonly { readonly id: string; readonly label: string }[] }[];
 export const choresFields = ["name", "area", "active", "peopleNeeded", "days", "notes"] as const;
 export const logFields = ["name", "date", "chore", "person", "status", "done", "assignedBy"] as const;
-export const logStatuses = ["Assigned", "Replacement", "Reassigned (not checked in)", "Missed"] as const;
+/** The Status options Chores writes. Rows written before 1.7.0 may also say Replacement or Reassigned (not checked in). */
+export const logStatuses = ["Assigned", "Missed"] as const;
 
 export type ChoresField = (typeof choresFields)[number];
 export type LogField = (typeof logFields)[number];
@@ -241,8 +242,8 @@ export class ChoresNotion {
     return { results: page.results, ...(page.nextCursor ? { next: page.nextCursor } : {}) };
   }
 
-  async #create(properties: Json): Promise<CreatedPage> {
-    const page = await this.#call(1, () => this.#notion.createPage("log", { properties }));
+  async #create(properties: Json, children?: readonly Json[]): Promise<CreatedPage> {
+    const page = await this.#call(1, () => this.#notion.createPage("log", { properties, ...(children?.length ? { children } : {}) } as never));
     const id = canonicalId(page.id);
     if (!id) throw new AppError("Notion accepted the request, but did not return the new page. Check the database.", "notion_response", true);
     this.#remember(id);
@@ -250,10 +251,28 @@ export class ChoresNotion {
     return { id, ...(url ? { url } : {}) };
   }
 
-  /** Create one Chore log row from allow-listed properties. */
-  async createLogRow(schema: Schema, properties: Json): Promise<CreatedPage> {
+  /**
+   * Create one Chore log row from allow-listed properties, and with a body (`children`, SDK 1.15.0) when given one and Core
+   * can send it. Blocks are only ever ones copyBlocks built.
+   */
+  async createLogRow(schema: Schema, properties: Json, children?: readonly Json[]): Promise<CreatedPage> {
     assertWritable(schema, properties);
-    return this.#create(properties);
+    return this.#create(properties, this.canReadBodies ? children?.slice(0, maxBlocks) : undefined);
+  }
+
+  /** Whether Core can read a page's body and create a row with one (SDK 1.15.0). An older Core has no `pageContent`. */
+  get canReadBodies(): boolean { return typeof (this.#notion as { pageContent?: unknown }).pageContent === "function"; }
+
+  /**
+   * The first page of a Chores database row's top-level blocks (SDK 1.15.0): one request, plus Core's page check unless Core
+   * returned the row in this invocation. Refused with `notion_not_supported` on an older Core, before anything is sent.
+   */
+  async choreBody(id: string): Promise<readonly Json[]> {
+    const page = pageId(id);
+    const reader = (this.#notion as { pageContent?: (binding: string, page: string, input?: { pageSize?: number }) => Promise<{ results: readonly Json[] }> }).pageContent;
+    if (typeof reader !== "function") throw new AppError("This version of LancerLogin can't read a chore's checklist.", "notion_not_supported");
+    const result = await this.#call(this.writeCost(page), () => reader.call(this.#notion, "chores", page, { pageSize: maxBlocks }));
+    return Array.isArray(result?.results) ? result.results : [];
   }
 
   /** Change allow-listed properties of one Chore log row; nothing else on the page changes. */
@@ -283,6 +302,56 @@ export class ChoresNotion {
     const user = pageId(id);
     return this.#call(1, () => this.#notion.users.get(user));
   }
+}
+
+/** Notion takes at most 100 blocks in one create. */
+export const maxBlocks = 100;
+/** The most JSON a checklist copy may take in a create. */
+export const maxBodyBytes = 50_000;
+const copyable = new Set(["paragraph", "heading_1", "heading_2", "heading_3", "bulleted_list_item", "numbered_list_item", "to_do"]);
+const colorName = (value: unknown) => typeof value === "string" && /^[a-z_]{1,30}$/.test(value) ? value : undefined;
+
+/** One rich-text part as plain text with its formatting and an https/http link, never a mention or equation object. */
+function textPart(part: Json): Json[] {
+  const raw = part?.type === "text" ? part?.text?.content ?? part?.plain_text : part?.plain_text;
+  const content = typeof raw === "string" ? raw.slice(0, 2000) : "";
+  if (!content) return [];
+  const href = part?.type === "text" ? part?.text?.link?.url : part?.href;
+  const link = typeof href === "string" && href.length <= 2000 && /^https?:\/\//i.test(href) ? { link: { url: href } } : {};
+  const given = part?.annotations ?? {};
+  const annotations = {
+    bold: given.bold === true, italic: given.italic === true, strikethrough: given.strikethrough === true,
+    underline: given.underline === true, code: given.code === true, color: colorName(given.color) ?? "default",
+  };
+  return [{ type: "text", text: { content, ...link }, annotations }];
+}
+
+/**
+ * The blocks of a chore page's body that a new Chore log row starts with: paragraphs, headings, bulleted and numbered list
+ * items and to-dos (always unticked), built afresh from their text so nothing read-only is sent back. Everything else
+ * (images, files, embeds, toggles, tables) and every nested block is left out. At most 100 blocks.
+ */
+export function copyBlocks(blocks: readonly Json[]): Json[] {
+  const out: Json[] = [];
+  let bytes = 2;
+  for (const block of blocks) {
+    if (out.length >= maxBlocks) break;
+    const type = block?.type;
+    if (typeof type !== "string" || !copyable.has(type) || block?.in_trash || block?.archived) continue;
+    const value = block[type];
+    if (!value || !Array.isArray(value.rich_text)) continue;
+    const color = colorName(value.color);
+    const copy = { object: "block", type, [type]: {
+      rich_text: (value.rich_text as Json[]).slice(0, 100).flatMap(textPart),
+      ...(color ? { color } : {}),
+      ...(type === "to_do" ? { checked: false } : {}),
+    } };
+    // Well under Notion's request size, with the row's properties: the blocks that don't fit are left off the end.
+    bytes += new TextEncoder().encode(JSON.stringify(copy)).byteLength + 1;
+    if (bytes > maxBodyBytes) break;
+    out.push(copy);
+  }
+  return out;
 }
 
 /** A property of a page by its mapped ID, compared decoded. */

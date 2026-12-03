@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  assignmentLine, catalogueSummary, gatePill, channelText, choreLogLine, clockText, crewText, discordLine, groupAssignments, listBlock, listIntro, nextMeetingText,
+  assignmentLine, catalogueSummary, gatePill, channelText, choreLogLine, clockText, crewText, discordLine, groupAssignments, nextMeetingText,
   notCheckedIn, optionLabel, personCell, previewBlocks, previewStatus, replacementLine, rowAction, runPill, safeUrl, summaryTiles,
   todayStage, unmatchedText, type Assignment, type Pass, type Preview, type Today,
 } from "../src/dashboard/chores-today-model.ts";
@@ -28,7 +28,7 @@ const today = (overrides: Partial<Today> = {}): Today => ({
   counts: { slots: 15, filled: 0, unfilled: 0, expected: 18, checkedIn: 9, done: 0, doneOf: 0 },
   chores: [{ id: "c1", name: "Classroom", area: "Classroom", peopleNeeded: 2, url: null }, { id: "c2", name: "Tool wall", area: null, peopleNeeded: 1, url: null }],
   assignments: [], unmatched: [], crewLabel: "Week crew, Nov 30 to Dec 6", channel: { id: "ch1", name: "chores" }, preview: null,
-  notionProblem: null, canRunAssign: true, canRunReassign: false, listPost: null, listPreview: null, canPostList: false, canReshuffle: false, reshuffle: { notDone: 0, done: 0, free: 0 }, ...overrides,
+  notionProblem: null, canRunAssign: true, canRunReassign: false, listPost: null, canReshuffle: false, reshuffle: { notDone: 0, done: 0, free: 0 }, ...overrides,
 });
 
 test("times read as the installation's clock: HH:MM settings, and timestamps", () => {
@@ -120,8 +120,8 @@ test("assignments group by chore in the Worker's order, with the replaced, repla
 
 test("members with no Notion account are named once, in singular or plural", () => {
   assert.equal(unmatchedText(today()), undefined);
-  assert.match(unmatchedText(today({ unmatched: [{ memberId: "m6", name: "Test Student F" }] }))!, /^1 member assigned today has no Notion account, so their Chore log row has no Person: Test Student F\.$/);
-  assert.match(unmatchedText(today({ unmatched: [{ memberId: "m6", name: "Test Student F" }, { memberId: "m14", name: "Test Student N" }] }))!, /^2 members .* rows have no Person: Test Student F, Test Student N\.$/);
+  assert.match(unmatchedText(today({ unmatched: [{ memberId: "m6", name: "Test Student F" }] }))!, /^1 member assigned today has no Notion account, so they're left out of Person on their chore's Chore log row: Test Student F\.$/);
+  assert.match(unmatchedText(today({ unmatched: [{ memberId: "m6", name: "Test Student F" }, { memberId: "m14", name: "Test Student N" }] }))!, /^2 members .* left out of Person on their chores' Chore log rows: Test Student F, Test Student N\.$/);
 });
 
 test("the reassign select labels the suggestion and each member's days", () => {
@@ -173,21 +173,11 @@ test("the kiosk gate's pill: released wins over blocked, in the installation's t
   assert.match(gatePill({ gate: { blockedMs: blocked, releasedMs: blocked + 60_000 } }, zone)!.label, /^Released at /);
 });
 
-test("Post updated list: the Discord line, the dialog's words and its message", () => {
-  const listed = today({
-    assign: pass(), canPostList: true,
-    listPreview: { title: "Chores – Mon Nov 30 (updated)", lines: [
-      { choreName: "Classroom", url: null, people: [{ name: "Test Student A", mention: false }, { name: "Test Student C", mention: true }], unfilled: 0 },
-      { choreName: "Tool wall", url: null, people: [], unfilled: 1 },
-    ] },
-  });
-  assert.deepEqual(listIntro(listed), { where: "Replies to today's post in #chores with today's chores as they stand now.", pings: "Pings only members whose chore hasn't been posted yet: Test Student C." });
-  const block = listBlock(listed)!;
-  assert.equal(block.heading, "Chores – Mon Nov 30 (updated)");
-  assert.deepEqual(block.lines[0]!.filter((segment) => segment.kind === "mention"), [{ kind: "mention", text: "@Test Student C" }]);
-  assert.equal(listIntro(today({ listPreview: { title: "x", lines: [{ choreName: "Classroom", url: null, people: [{ name: "Test Student A", mention: false }], unfilled: 0 }] } })).pings,
-    "Pings no one: every chore listed was already posted today, or its holder has no Discord account linked.");
-  assert.equal(discordLine(today({ assign: pass(), listPost: { state: "sent", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; updated list posted at 3:31 PM");
-  assert.equal(discordLine(today({ assign: pass(), listPost: { state: "pending", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; posting the updated list");
-  assert.equal(discordLine(today({ assign: pass(), listPost: { state: "failed", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; the updated list failed");
+test("an update after a change: the Discord line says the post is being updated, when it was, and a reply that went wrong", () => {
+  const preview = (updatedAtMs: number | null): Preview => ({ title: "Chores – Mon Nov 30", lines: [], sentAtMs: at3, updatedAtMs, reply: null });
+  assert.equal(discordLine(today({ assign: pass(), preview: preview(at331) })).text, "Posted to #chores at 3:00 PM; updated at 3:31 PM");
+  assert.equal(discordLine(today({ assign: pass(), preview: preview(null), listPost: { state: "pending", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; updating the post");
+  assert.equal(discordLine(today({ assign: pass(), preview: preview(at331), listPost: { state: "failed", atMs: at331 } })).text, "Posted to #chores at 3:00 PM; updated at 3:31 PM; the reply to the update failed");
+  assert.equal(discordLine(today({ assign: pass(), preview: preview(null), listPost: { state: "skipped", atMs: at331 } })).text, "Posted to #chores at 3:00 PM");
+  assert.equal(previewStatus(today({ preview: preview(at331) })), "Posted to #chores at 3:00 PM, updated at 3:31 PM.");
 });

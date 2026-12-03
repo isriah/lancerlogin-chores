@@ -1,16 +1,16 @@
-// "Post updated list": a reply to the day's Discord post with today's chores as they stand now, after replacements and hand
-// reassignments. An Operator asks for it on Today's chores, and a reshuffle queues one; the job sends it. A holder is
+// Updates of the day's Discord post after the chores changed: the replacement pass, a hand reassignment or Reshuffle chores
+// queues one and the job sends it (job.ts listStep). On a shared-layout day the post is edited and a reply pings members
+// newly given a chore; on an old-layout day, or when the post can't be edited, the reply is the whole list. A holder is
 // pinged only when no earlier post or reply of the day announced their current chore, so nobody is pinged twice for the
 // same chore, and someone moved to a different chore is pinged for it. Kept as chores_events rows (kind list.discord_*),
-// like a hand reassignment's reply, so it needs no new table.
+// like a hand reassignment's reply.
 import { installationId, type Database } from "./http.ts";
 
 export const listPending = "list.discord_pending";
 export const listSending = "list.discord_sending";
-/** An updated list in flight: asked for, or being sent. A second one waits until it is done. */
-export const listInFlight = [listPending, listSending] as const;
 
-export type ListRun = { readonly pass: string; readonly createdMs: number; readonly discordState: string };
+/** A pass's post. `coveredMs`, for a shared-layout day's post: it announced every row made up to then. */
+export type ListRun = { readonly pass: string; readonly createdMs: number; readonly discordState: string; readonly coveredMs?: number | null };
 export type ListRow = { readonly id: string; readonly choreId: string; readonly slot: number; readonly memberId: string | null; readonly createdMs: number; readonly status: string };
 export type ListEvent = { readonly kind: string; readonly detail: string | null; readonly createdMs: number };
 
@@ -24,15 +24,16 @@ const parse = (detail: string | null) => { try { return JSON.parse(detail ?? "{}
 
 /**
  * Which of the day's assignment rows a post has already announced, by row ID. A post Discord did not confirm counts as
- * sent, so nobody is pinged twice. The assignment post announced the rows it made, the replacement reply the rows it
- * made, a hand reassignment's reply its new holder's row, and an updated list every row it read (made up to its newest row).
+ * sent, so nobody is pinged twice. The assignment post announced the rows it made (on a shared-layout day, every row it
+ * read), the replacement reply the rows it made, a hand reassignment's reply its new holder's row, and an update every row
+ * it read (made up to its newest row).
  */
 export function announcedRows(runs: readonly ListRun[], rows: readonly ListRow[], events: readonly ListEvent[]): Set<string> {
   const out = new Set<string>();
   const posted = (state: string) => state === "sent" || state === "uncertain";
   for (const run of runs) {
     if (!posted(run.discordState)) continue;
-    for (const row of rows) if (row.memberId && row.createdMs === run.createdMs) out.add(row.id);
+    for (const row of rows) if (row.memberId && (typeof run.coveredMs === "number" ? row.createdMs <= run.coveredMs : row.createdMs === run.createdMs)) out.add(row.id);
   }
   for (const event of events) {
     const detail = parse(event.detail);
@@ -48,7 +49,7 @@ export function announcedRows(runs: readonly ListRun[], rows: readonly ListRow[]
   return out;
 }
 
-/** The latest updated list of the day, for the Discord line on Today's chores. */
+/** The latest update of the day, for the Discord line on Today's chores. */
 export function latestList(events: readonly ListEvent[]): { state: "pending" | "sent" | "uncertain" | "failed" | "skipped"; atMs: number } | null {
   const lists = events.filter((event) => event.kind.startsWith("list.discord_")).sort((a, b) => b.createdMs - a.createdMs);
   const last = lists[0];
