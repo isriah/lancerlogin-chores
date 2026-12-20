@@ -5,7 +5,7 @@ import "./helpers/sdk-hooks.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHarness } from "./helpers/harness.ts";
-import { choreRow, ids, notionResponse, personA, personB, seed, stubNotion } from "./helpers/notion-stub.ts";
+import { choreRow, choresSource, ids, notionResponse, personA, personB, seed, stubNotion } from "./helpers/notion-stub.ts";
 import { attendance, baselines, labels, peopleAccounts, roster } from "./helpers/module-sdk-stub.ts";
 const { default: api } = await import("../src/api.ts");
 const { step } = await import("../src/job.ts");
@@ -1182,4 +1182,96 @@ test("review fix: the links edit waits out a rate limit, and retries a failed ed
   fails = [new DiscordError(500), new DiscordError(500), new DiscordError(500), new DiscordError(500)];
   await later(h, 7); await later(h, 9); await later(h, 11); await later(h, 13);
   assert.deepEqual([run().dirty, run().tries, fails.length], [0, 3, 1]);
+}));
+
+test("N37: a change after the links edit was given up gets the full tries again", () => day(async (h) => {
+  matchAll();
+  const { DiscordError } = await import("./helpers/harness.ts");
+  let fails: (InstanceType<typeof DiscordError>)[] = [new DiscordError(500), new DiscordError(500), new DiscordError(500)];
+  h.discord.state.fail = (method) => method === "PATCH" ? fails.shift() : undefined;
+  const run = () => h.test.rows<{ dirty: number; tries: number }>("SELECT post_dirty AS dirty,post_edit_tries AS tries FROM chores_runs WHERE pass='assign'")[0]!;
+  await h.drain(); await later(h, 2); await later(h, 4);
+  assert.deepEqual([run().dirty, run().tries, h.discord.state.edits.length], [0, 3, 0], "given up after three tries");
+  // A Chore log row is written again later: its link belongs in the post, which gets three more tries.
+  h.test.run("UPDATE chores_log_rows SET notion_state='pending',notion_page_id=NULL,notion_url=NULL,attempts=0 WHERE chore_name='Sweep pit'");
+  fails = [new DiscordError(500)];
+  await later(h, 6);
+  assert.deepEqual([run().dirty, run().tries], [1, 1], "still dirty after one failed try");
+  await later(h, 8);
+  assert.equal(h.discord.state.edits.length, 1);
+  assert.deepEqual([run().dirty, run().tries], [0, 0]);
+}));
+
+test("N38: after the Chores database is changed, no assignment pass uses the previous database's chores", () => day(async (h, notion, today) => {
+  h.settings({ enabled: false });
+  await h.drain();
+  assert.equal(h.test.rows("SELECT 1 FROM chores_catalog WHERE active=1").length, 3, "the first database's chores");
+  // Another Chores database with a chore of its own, and the Chore log's Chore relation pointing at it.
+  notion.sources.set(ids.otherSource, { ...choresSource(), id: ids.otherSource, title: [{ plain_text: "Test Chores 2" }] });
+  notion.rows.set(ids.otherSource, [{ ...choreRow({ id: "e0000000-0000-4000-8000-000000000001", name: "Test other chore" }), parent: { type: "data_source_id", data_source_id: ids.otherSource } }]);
+  notion.sources.get(ids.logSource).properties.Chore.relation.data_source_id = ids.otherSource;
+  h.core.bind("chores", { databaseId: ids.choresDatabase, dataSourceId: ids.otherSource, name: "Test Chores 2" });
+  const verified = await h.setup("POST", "/verify", {});
+  assert.equal(verified.status, 200, verified.text);
+  h.settings({ enabled: true });
+  await h.drain();
+  assert.deepEqual([...new Set(live(h, today).map((row) => row.choreName))], ["Test other chore"]);
+  // Verifying the same database again keeps its copy.
+  assert.equal((await h.setup("POST", "/verify", {})).status, 200);
+  assert.equal(h.test.rows("SELECT 1 FROM chores_catalog WHERE active=1").length, 1);
+}));
+
+test("N38: a catalogue sweep part way through when another Chores database is chosen never leaves a partial or mixed list", () => day(async (h, notion, today) => {
+  const newChores = ["e0000000-0000-4000-8000-000000000001", "e0000000-0000-4000-8000-000000000002", "e0000000-0000-4000-8000-000000000003"];
+  /** Another Chores database with three chores of its own, bound in Core and verified in Chores. */
+  const switchDatabase = async () => {
+    notion.sources.set(ids.otherSource, { ...choresSource(), id: ids.otherSource, title: [{ plain_text: "Test Chores 2" }] });
+    notion.rows.set(ids.otherSource, newChores.map((id, index) => ({ ...choreRow({ id, name: `Test other chore ${index + 1}` }), parent: { type: "data_source_id", data_source_id: ids.otherSource } })));
+    notion.sources.get(ids.logSource).properties.Chore.relation.data_source_id = ids.otherSource;
+    h.core.bind("chores", { databaseId: ids.choresDatabase, dataSourceId: ids.otherSource, name: "Test Chores 2" });
+    const verified = await h.setup("POST", "/verify", {});
+    assert.equal(verified.status, 200, verified.text);
+  };
+  const chosen = () => [...new Set(live(h, today).map((row) => row.choreName))].sort();
+  const active = () => h.test.rows<{ id: string }>("SELECT page_id AS id FROM chores_catalog WHERE active=1").map((row) => row.id).sort();
+  notion.pageSize = 1;
+  h.settings({ enabled: false });
+  await h.job();
+  assert.equal(h.test.rows<{ phase: string }>("SELECT phase FROM chores_sync WHERE stream='catalog'")[0]!.phase, "read", "page 1 of the first database read; the sweep goes on");
+
+  // The database is changed between two pages. The next pass reads the whole new database before it picks.
+  await switchDatabase();
+  h.settings({ enabled: true });
+  await h.drain();
+  assert.deepEqual(chosen(), ["Test other chore 1", "Test other chore 2", "Test other chore 3"]);
+  assert.deepEqual(active(), newChores);
+}));
+
+test("N38: a sweep page read from the previous Chores database while another is verified is not written", () => day(async (h, notion, today) => {
+  const newChores = ["e0000000-0000-4000-8000-000000000001", "e0000000-0000-4000-8000-000000000002"];
+  notion.pageSize = 1;
+  h.settings({ enabled: false });
+  await h.job();
+  // Page 2 of the first database is in flight when an Admin verifies another Chores database.
+  let switched = false;
+  notion.on(new RegExp(`^POST /data_sources/${ids.choresSource}/query$`), async (call) => {
+    if (!switched) {
+      switched = true;
+      notion.sources.set(ids.otherSource, { ...choresSource(), id: ids.otherSource, title: [{ plain_text: "Test Chores 2" }] });
+      notion.rows.set(ids.otherSource, newChores.map((id, index) => ({ ...choreRow({ id, name: `Test other chore ${index + 1}` }), parent: { type: "data_source_id", data_source_id: ids.otherSource } })));
+      notion.sources.get(ids.logSource).properties.Chore.relation.data_source_id = ids.otherSource;
+      h.core.bind("chores", { databaseId: ids.choresDatabase, dataSourceId: ids.otherSource, name: "Test Chores 2" });
+      assert.equal((await h.setup("POST", "/verify", {})).status, 200);
+    }
+    const start = Number(call.body.start_cursor ?? 0);
+    const rows = notion.rows.get(ids.choresSource)!;
+    return notionResponse({ object: "list", results: rows.slice(start, start + 1), has_more: start + 1 < rows.length, next_cursor: start + 1 < rows.length ? String(start + 1) : null });
+  });
+  await h.job();
+  assert.ok(switched);
+  assert.equal(h.test.rows("SELECT 1 FROM chores_catalog").length, 0, "the old database's page isn't written after the change");
+  h.settings({ enabled: true });
+  await h.drain();
+  assert.deepEqual([...new Set(live(h, today).map((row) => row.choreName))].sort(), ["Test other chore 1", "Test other chore 2"]);
+  assert.deepEqual(h.test.rows<{ id: string }>("SELECT page_id AS id FROM chores_catalog WHERE active=1").map((row) => row.id).sort(), newChores);
 }));

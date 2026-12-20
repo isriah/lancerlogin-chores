@@ -86,7 +86,7 @@ The roster includes minors. Chores sends Notion only chore, date, people, status
 ## Limits
 
 - **One job, `chores.run`, every 5 minutes.** A pass can start up to 5 minutes after its time.
-- **The Chores database is read from Notion every 3 hours,** and again before a day's pass when that copy is over 6 hours old. **Refresh from Notion** on the Chores card reads it at once, for example after ticking Active on a new chore; the card shows when it was last read. Only chores with Active ticked are used.
+- **The Chores database is read from Notion every 3 hours,** and again before a day's pass when that copy is over 6 hours old. Choosing another Chores database empties the copy, so the next pass reads the whole new database first. **Refresh from Notion** on the Chores card reads it at once, for example after ticking Active on a new chore; the card shows when it was last read. Only chores with Active ticked are used.
 - **Fair picking counts from Attendance's reporting start date** (Settings > Attendance > Configuration); blank means all history. Chores has no season date of its own.
 - **Only required meetings get chores.** A day without one is skipped.
 - **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's Chore log for a row with the same Chore and Date.
