@@ -4,9 +4,9 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
-## [Unreleased]
+## [1.7.1] - 2026-12-20
 
-Requires LancerLogin Core `>=2.1.0-beta.19 <3.0.0` (module SDK `^1.15.0`), as 1.7.0. No migration; backup version 5.
+Requires LancerLogin Core `>=2.1.0-beta.19 <3.0.0` (module SDK `^1.15.0`), as 1.7.0. [Release notes](docs/releases/v1.7.1.md). No migration; backup version 5.
 
 ### Fixed
 
