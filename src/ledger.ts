@@ -6,7 +6,8 @@
 //   (Q10). Fewest assigned days since the season start goes first.
 // - Credit counts Done: an assigned day with Done ticked in the Chore log. The dashboard shows it and lists unticked past
 //   chores for follow-up; it never changes who is picked.
-// - Dry-run rows and unfilled or reassigned-away slots count for nobody.
+// - Dry-run rows and unfilled or reassigned-away slots count for nobody. A holder taken off a chore that was already ticked
+//   Done (Done reached Chores after the change) keeps the day: their reassigned row is Done, and counts as assigned and Done.
 
 /** The fields of a day's meeting these rules read: Core's `DayMeeting` from `meetingsOnLocalDate` has them. */
 export type MeetingLike = { readonly id: string; readonly required: boolean };
@@ -23,9 +24,12 @@ export const choreMeetings = <T extends MeetingLike>(meetings: readonly T[]): T[
 /** Whether the day gets chores at all. Core answers `undefined` while Attendance is unavailable, which is never a chore day. */
 export const isChoreDay = (meetings: readonly MeetingLike[] | undefined): boolean => Boolean(meetings && choreMeetings(meetings).length);
 
-/** A live holding: a real (not dry-run) Assigned or Replacement row for a member, on or after the season start. */
+/**
+ * A holding: a real (not dry-run) Assigned or Replacement row for a member, or a Reassigned one ticked Done before its holder
+ * was taken off it, on or after the season start.
+ */
 const held = (row: LedgerRow, seasonStart: string | null, before?: string): row is LedgerRow & { memberId: string } =>
-  !row.dryRun && row.memberId !== null && (row.status === "assigned" || row.status === "replacement")
+  !row.dryRun && row.memberId !== null && (row.status === "assigned" || row.status === "replacement" || row.status === "reassigned" && row.done)
   && (seasonStart === null || row.runDate >= seasonStart) && (before === undefined || row.runDate < before);
 
 /** Distinct days per member that match, so two rows on one day (a slot moved during the day) count once. */

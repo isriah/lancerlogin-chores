@@ -5,6 +5,7 @@
 import type { KioskCheckOutDecision, KioskScanContext, KioskScanNotice } from "@lancerlogin/module-sdk/api";
 import { installationId, type Database } from "./http.ts";
 import { pageProperty, type Schema } from "./notion.ts";
+import { creditedSql } from "./run.ts";
 
 /** Done is copied from Notion every 5 minutes; a copy older than this doesn't decide anything, so the gate lets members out. */
 export const staleDoneMs = 15 * 60_000;
@@ -12,19 +13,21 @@ export const staleDoneMs = 15 * 60_000;
 export const liveDoneMs = 900;
 
 type KioskSettings = { enabled: number; dryRun: number; kioskNotice: number; gateMode: string };
-type Holding = { id: string; runDate: string; choreId: string; choreName: string; area: string | null; done: number; released: number; doneSyncedMs: number | null; logRow: number; pageId: string | null; shared: number };
+type Holding = { id: string; runDate: string; choreId: string; choreName: string; area: string | null; done: number; released: number; doneSyncedMs: number | null; logRow: number; pageId: string | null; shared: number; onRow: number };
 
 const settingsFor = (db: Database) =>
   db.prepare("SELECT enabled,dry_run AS dryRun,kiosk_notice AS kioskNotice,gate_mode AS gateMode FROM chores_settings WHERE installation_id=?").bind(installationId).first<KioskSettings>();
 
 /**
  * The member's live chore today with its Done copy, whether they were released today, and when Done was last copied. Its
- * Chore log row is the member's own on an old-layout day, or the chore's shared row, which everyone on it ticks together.
+ * Chore log row is the member's own on an old-layout day, or the chore's shared row, which everyone on it ticks together:
+ * `onRow` says whether a tick of that row is theirs (they were on it as Notion showed it; see creditedSql).
  */
 const holdingFor = (db: Database, date: string, memberId: string) =>
   db.prepare(`SELECT a.id,a.run_date AS runDate,a.chore_page_id AS choreId,a.chore_name AS choreName,c.area,a.done,
       COALESCE(a.notion_page_id,l.notion_page_id) IS NOT NULL AS logRow,COALESCE(a.notion_page_id,l.notion_page_id) AS pageId,
       a.notion_page_id IS NULL AND l.notion_page_id IS NOT NULL AS shared,
+      CASE WHEN l.notion_page_id IS NULL OR ${creditedSql("a", "l")} THEN 1 ELSE 0 END AS onRow,
       EXISTS(SELECT 1 FROM chores_gate_events g WHERE g.installation_id=a.installation_id AND g.run_date=a.run_date AND g.member_id=a.member_id AND g.kind='released') AS released,
       (SELECT finished_ms FROM chores_sync s WHERE s.installation_id=a.installation_id AND s.stream='done') AS doneSyncedMs
     FROM chores_assignments a LEFT JOIN chores_catalog c ON c.installation_id=a.installation_id AND c.page_id=a.chore_page_id
@@ -87,14 +90,16 @@ export async function kioskCheckOut(context: KioskScanContext, now = Date.now())
   // Goodbye (Core shows a check-out notice only with "warn"), and Done is copied here so the next scan needn't ask again.
   const ticked = await doneInNotion(db, (context as { notion?: Reader }).notion, holding.pageId);
   if (ticked === true) {
-    // A shared row's Done is everyone's on it: copied to the row and to each holder of the chore.
+    // A shared row's Done is everyone's on it: copied to the row and to each member it showed when ticked (N36). A member
+    // given the chore after it was ticked isn't one of them, so their chore isn't Done and the gate goes on as below.
     await (holding.shared === 1
       ? db.batch([
         db.prepare("UPDATE chores_log_rows SET done=1,done_synced_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=?").bind(now, installationId, holding.runDate, holding.choreId),
-        db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=? AND dry_run=0 AND status IN ('assigned','replacement')").bind(now, installationId, holding.runDate, holding.choreId),
+        db.prepare(`UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=? AND dry_run=0
+          AND EXISTS (SELECT 1 FROM chores_log_rows l WHERE l.installation_id=chores_assignments.installation_id AND l.run_date=chores_assignments.run_date AND l.chore_page_id=chores_assignments.chore_page_id AND ${creditedSql("chores_assignments", "l")})`).bind(now, installationId, holding.runDate, holding.choreId),
       ])
       : db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND id=? AND dry_run=0").bind(now, installationId, holding.id).run());
-    return { outcome: "warn", notice: { title: "Chore done, thanks!", lines: [`${clip(holding.choreName, 66)} is ticked Done.`] } };
+    if (holding.onRow === 1) return { outcome: "warn", notice: { title: "Chore done, thanks!", lines: [`${clip(holding.choreName, 66)} is ticked Done.`] } };
   }
   // One row per member, day and kind: a repeat scan doesn't add another. Done is due to be copied again now: Core wakes the
   // job after a warn or block, so Done is fresh even when Notion couldn't be asked in time.

@@ -38,5 +38,9 @@
   {
     "name": "0010_post_edit_retry.sql",
     "sha256": "a3e0b2d1a3d753a5bbd5edc0b3635e1c04391a7c12dede0b5641ed2adb048ab0"
+  },
+  {
+    "name": "0011_done_credit_synced_holders.sql",
+    "sha256": "b891b5bf1241e1cbbfc76812bb61292b88e036b38704e0cc2b3462a1724796e0"
   }
 ]

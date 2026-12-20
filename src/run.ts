@@ -152,6 +152,15 @@ export function queueUpdate(db: Database, values: { date: string; actor: string 
     .bind(installationId, crypto.randomUUID(), values.actor, values.date, JSON.stringify({ date: values.date }), values.now, installationId, values.date, installationId, values.date, ...(values.guard?.bindings ?? []));
 }
 
+/**
+ * Whether assignment row `a` gets the Done of its chore's shared Chore log row `l` (N36): its member was on the row as Notion
+ * last showed it (synced_members_json), since that is the row that was ticked. Chores never writes Person on a ticked row, so
+ * a member given the chore after the tick, before Done reached Chores, gets none of it, and the member taken off it keeps it.
+ * Without that record (a row written before 1.7.1, or adopted from an unclear create), the chore's holders now.
+ */
+export const creditedSql = (a: string, l: string) =>
+  `${a}.member_id IS NOT NULL AND CASE WHEN ${l}.synced_members_json IS NULL THEN ${a}.status IN ('assigned','replacement') ELSE ${a}.status IN ('assigned','replacement','reassigned') AND ${a}.member_id IN (SELECT value FROM json_each(${l}.synced_members_json)) END`;
+
 /** One touchLogRow per chore that changed. */
 const touchChores = (db: Database, date: string, rows: readonly { choreId: string; choreName: string }[], now: number): Statement[] =>
   [...new Map(rows.map((row) => [row.choreId, row])).values()].flatMap((row) => touchLogRow(db, { date, choreId: row.choreId, choreName: row.choreName, now }));

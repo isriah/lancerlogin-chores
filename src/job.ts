@@ -18,7 +18,7 @@ import { installationId, type Database, type Statement } from "./http.ts";
 import { AppError, ChoresNotion, canonicalId, copyBlocks, pageProperty, plainText, statusValue, validNotionUrl, type Schema } from "./notion.ts";
 import type { NotionService } from "@lancerlogin/module-sdk/api";
 import { announcedRows, listPending, listSending, mentionEvents, type ListRow, type ListRun } from "./repost.ts";
-import { assignPass, loadDay, replacementPass, skipPass } from "./run.ts";
+import { assignPass, creditedSql, loadDay, replacementPass, skipPass } from "./run.ts";
 import { passTimes, toMinutes, type PassTimes } from "./schedule.ts";
 import { localDate, localTime, timeZone } from "./time.ts";
 
@@ -408,9 +408,9 @@ async function markEvent(db: Database, id: string, kind: string, from?: string):
   return result.meta?.changes === 1;
 }
 
-/** A Chore log row was written for the day: its link belongs in the day's post. */
+/** A Chore log row was written for the day: its link belongs in the day's post, which gets the full tries again (N37). */
 const postDirty = (db: Database, date: string) =>
-  db.prepare("UPDATE chores_runs SET post_dirty=1 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND log_layout='chore'").bind(installationId, date);
+  db.prepare("UPDATE chores_runs SET post_dirty=1,post_edit_tries=0 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND log_layout='chore'").bind(installationId, date);
 
 // ---------------------------------------------------------------- Notion
 
@@ -467,15 +467,18 @@ function sharedProperties(schema: Schema, row: SharedRow, users: readonly string
   };
 }
 
-/** The Notion accounts of a shared row's holders now, read from D1 each time, so a later write carries the full list. */
-async function holderAccounts(db: Database, row: Pick<SharedRow, "date" | "choreId">): Promise<{ holders: number; users: string[] }> {
+/**
+ * The Notion accounts of a shared row's holders now, read from D1 each time, so a later write carries the full list, and the
+ * holders' member IDs, recorded with the write as who is on the row (synced_members_json, for Done credit).
+ */
+async function holderAccounts(db: Database, row: Pick<SharedRow, "date" | "choreId">): Promise<{ holders: number; users: string[]; members: string }> {
   const [holders, accounts] = await Promise.all([
     db.prepare("SELECT member_id AS memberId FROM chores_assignments WHERE installation_id=? AND run_date=? AND dry_run=0 AND chore_page_id=? AND status IN ('assigned','replacement') AND member_id IS NOT NULL ORDER BY slot,created_ms").bind(installationId, row.date, row.choreId).all<{ memberId: string }>(),
     listNotionPeopleAccounts(db as unknown as D1Database, installationId),
   ]);
   const byMember = new Map((accounts ?? []).filter((person) => person.matched && person.memberId).map((person) => [person.memberId!, person.notionUserId]));
   const users = [...new Set((holders.results ?? []).map((holder) => canonicalId(byMember.get(holder.memberId))).filter((id): id is string => Boolean(id)))];
-  return { holders: (holders.results ?? []).length, users };
+  return { holders: (holders.results ?? []).length, users, members: JSON.stringify([...new Set((holders.results ?? []).map((holder) => holder.memberId))]) };
 }
 
 /**
@@ -526,7 +529,7 @@ async function reconcile(db: Database, client: ChoresNotion, schema: Schema, dat
       taken.add(match.id);
       // Who Notion shows on it is unknown: Person is written again from the holders now.
       statements.push(
-        db.prepare("UPDATE chores_log_rows SET notion_page_id=?,notion_url=?,notion_state='created',people_synced_rev=0,last_error=NULL,updated_ms=? WHERE installation_id=? AND rowid=? AND notion_page_id IS NULL").bind(match.id, match.url, now, installationId, row.rowId),
+        db.prepare("UPDATE chores_log_rows SET notion_page_id=?,notion_url=?,notion_state='created',people_synced_rev=0,synced_members_json=NULL,last_error=NULL,updated_ms=? WHERE installation_id=? AND rowid=? AND notion_page_id IS NULL").bind(match.id, match.url, now, installationId, row.rowId),
         postDirty(db, date),
       );
     } else if (row.notionState === "uncertain" && !page.next && row.updatedMs <= now - settleMs) {
@@ -639,7 +642,7 @@ const storedBody = (json: string | null | undefined): Record<string, unknown>[] 
  * sending, as an old-layout create is; the day's next read adopts a row Notion made but did not confirm.
  */
 async function createShared(db: Database, client: ChoresNotion, schema: Schema, connection: ConnectionRow | null, row: SharedRow, now: number): Promise<Unit> {
-  const [{ holders, users }, catalog] = await Promise.all([
+  const [{ holders, users, members }, catalog] = await Promise.all([
     holderAccounts(db, row),
     db.prepare("SELECT body_json AS body FROM chores_catalog WHERE installation_id=? AND page_id=?").bind(installationId, row.choreId).first<{ body: string | null }>(),
   ]);
@@ -661,8 +664,8 @@ async function createShared(db: Database, client: ChoresNotion, schema: Schema, 
     }
     await db.batch([
       // Person as of the revision read before the holders: a change made meanwhile is written next.
-      db.prepare("UPDATE chores_log_rows SET notion_page_id=?,notion_url=?,notion_state='created',people_synced_rev=MAX(people_synced_rev,?),last_error=NULL,updated_ms=? WHERE installation_id=? AND rowid=?")
-        .bind(created.id, created.url ?? null, row.rev, Date.now(), installationId, row.rowId),
+      db.prepare("UPDATE chores_log_rows SET notion_page_id=?,notion_url=?,notion_state='created',people_synced_rev=MAX(people_synced_rev,?),synced_members_json=?,last_error=NULL,updated_ms=? WHERE installation_id=? AND rowid=?")
+        .bind(created.id, created.url ?? null, row.rev, members, Date.now(), installationId, row.rowId),
       postDirty(db, row.date),
     ]);
     return "worked";
@@ -681,20 +684,21 @@ async function createShared(db: Database, client: ChoresNotion, schema: Schema, 
 async function writePerson(db: Database, client: ChoresNotion, schema: Schema, connection: ConnectionRow | null, row: SharedRow, now: number): Promise<Unit> {
   const claimed = await db.prepare("UPDATE chores_log_rows SET people_lease_ms=? WHERE installation_id=? AND rowid=? AND people_lease_ms<? AND people_rev>people_synced_rev AND done=0").bind(now + personLeaseMs, installationId, row.rowId, now).run();
   if (claimed.meta?.changes !== 1) return "idle";
-  const { users } = await holderAccounts(db, row);
+  const { users, members } = await holderAccounts(db, row);
   try {
     // Never change who is on a row ticked Done: read Done first, since the copy may be up to 5 minutes old. Ticked, the
-    // change is dropped and the tick copied to the row and its holders as the Done copy would.
+    // change is dropped and the tick copied to the row and to the members it showed when ticked (N36), as the Done copy would.
     const page = await client.logPage(row.pageId!);
     if (pageProperty(page, schema.log.properties.done)?.checkbox === true) {
       await db.batch([
         db.prepare("UPDATE chores_log_rows SET done=1,done_synced_ms=?,people_synced_rev=people_rev,people_lease_ms=0,updated_ms=? WHERE installation_id=? AND rowid=?").bind(now, now, installationId, row.rowId),
-        db.prepare("UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=? AND dry_run=0 AND status IN ('assigned','replacement')").bind(now, installationId, row.date, row.choreId),
+        db.prepare(`UPDATE chores_assignments SET done=1,done_synced_ms=? WHERE installation_id=? AND run_date=? AND chore_page_id=? AND dry_run=0
+          AND EXISTS (SELECT 1 FROM chores_log_rows l WHERE l.installation_id=chores_assignments.installation_id AND l.rowid=? AND ${creditedSql("chores_assignments", "l")})`).bind(now, installationId, row.date, row.choreId, row.rowId),
       ]);
       return "worked";
     }
     await client.updateLogRow(schema, row.pageId!, { [schema.log.properties.person.id]: personValue(users) });
-    await db.prepare("UPDATE chores_log_rows SET people_synced_rev=MAX(people_synced_rev,?),people_lease_ms=0,attempts=0,last_error=NULL,updated_ms=? WHERE installation_id=? AND rowid=?").bind(row.rev, now, installationId, row.rowId).run();
+    await db.prepare("UPDATE chores_log_rows SET people_synced_rev=MAX(people_synced_rev,?),synced_members_json=?,people_lease_ms=0,attempts=0,last_error=NULL,updated_ms=? WHERE installation_id=? AND rowid=?").bind(row.rev, members, now, installationId, row.rowId).run();
     return "worked";
   } catch (error) {
     const known = failure(error);
@@ -879,7 +883,7 @@ async function bodyStep(db: Database, services: JobServices, now: number): Promi
 
 /**
  * One page of Chore log rows edited since the last sweep, copying Done onto what it belongs to: an old-layout row's one
- * holder, or a shared row and everyone holding its chore now (one Done box covers them all).
+ * holder, or a shared row and everyone on it as Notion showed it (one Done box covers them all; see creditedSql).
  */
 async function doneStep(db: Database, services: JobServices, schema: Schema, connection: ConnectionRow | null, date: string, now: number): Promise<Unit> {
   const [sync, any] = await Promise.all([
@@ -900,8 +904,8 @@ async function doneStep(db: Database, services: JobServices, schema: Schema, con
       if (typeof result?.last_edited_time === "string" && result.last_edited_time > latest) latest = result.last_edited_time;
       const done = pageProperty(result, schema.log.properties.done)?.checkbox === true ? 1 : 0;
       statements.push(
-        db.prepare(`UPDATE chores_assignments SET done=?,done_synced_ms=? WHERE installation_id=? AND dry_run=0 AND (notion_page_id=? OR status IN ('assigned','replacement')
-          AND EXISTS (SELECT 1 FROM chores_log_rows l WHERE l.installation_id=chores_assignments.installation_id AND l.run_date=chores_assignments.run_date AND l.chore_page_id=chores_assignments.chore_page_id AND l.notion_page_id=?))`).bind(done, now, installationId, id, id),
+        db.prepare(`UPDATE chores_assignments SET done=?,done_synced_ms=? WHERE installation_id=? AND dry_run=0 AND (notion_page_id=?
+          OR EXISTS (SELECT 1 FROM chores_log_rows l WHERE l.installation_id=chores_assignments.installation_id AND l.run_date=chores_assignments.run_date AND l.chore_page_id=chores_assignments.chore_page_id AND l.notion_page_id=? AND ${creditedSql("chores_assignments", "l")}))`).bind(done, now, installationId, id, id),
         db.prepare("UPDATE chores_log_rows SET done=?,done_synced_ms=? WHERE installation_id=? AND notion_page_id=?").bind(done, now, installationId, id),
       );
     }

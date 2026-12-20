@@ -5,7 +5,7 @@ import "./helpers/sdk-hooks.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHarness } from "./helpers/harness.ts";
-import { choreRow, ids, notionResponse, personA, personB, seed, stubNotion } from "./helpers/notion-stub.ts";
+import { choreRow, choresSource, ids, notionResponse, personA, personB, seed, stubNotion } from "./helpers/notion-stub.ts";
 import { attendance, baselines, labels, peopleAccounts, roster } from "./helpers/module-sdk-stub.ts";
 const { default: api } = await import("../src/api.ts");
 const { step } = await import("../src/job.ts");
@@ -1182,4 +1182,76 @@ test("review fix: the links edit waits out a rate limit, and retries a failed ed
   fails = [new DiscordError(500), new DiscordError(500), new DiscordError(500), new DiscordError(500)];
   await later(h, 7); await later(h, 9); await later(h, 11); await later(h, 13);
   assert.deepEqual([run().dirty, run().tries, fails.length], [0, 3, 1]);
+}));
+
+test("N36: Done goes to the holders the row showed when it was ticked, not to a member given the chore after the tick", () => day(async (h, notion, today) => {
+  const { kioskCheckOut } = await import("../src/kiosk.ts");
+  matchAll(); everyoneHere(today);
+  await h.drain();
+  const holder = live(h, today).find((row) => row.choreName === "Sweep pit")!;
+  const page = notion.pages.get(logOf(h, today).find((item) => item.choreId === holder.choreId)!.pageId!);
+  const free = members.map((member) => member.id).find((id) => !live(h, today).some((row) => row.memberId === id))!;
+  const credit = () => Object.fromEntries(live(h, today).filter((row) => row.choreId === holder.choreId).map((row) => [row.memberId, row.done]));
+  // The holder ticks Done. Before the Done copy sees it (it is still fresh, under 15 minutes old), an Admin hands the chore
+  // to someone else.
+  page.properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  page.last_edited_time = new Date(Date.now() + 1000).toISOString();
+  doneFresh(h);
+  const moved = await h.admin("POST", "/today/reassign-slot", { assignmentId: holder.id, expectedMemberId: holder.memberId, memberId: free });
+  assert.equal(moved.status, 200, moved.text);
+  await h.drain();
+  assert.deepEqual(personOf(page), [accountOf(holder.memberId)], "Person stays as it was ticked");
+  assert.deepEqual(credit(), { [holder.memberId!]: 1, [free]: 0 }, "the member who did it gets the credit, the new holder none");
+  // The Done copy matches it the same way.
+  h.test.run("UPDATE chores_assignments SET done=0"); h.test.run("UPDATE chores_log_rows SET done=0");
+  await later(h, 11);
+  assert.deepEqual(credit(), { [holder.memberId!]: 1, [free]: 0 });
+  // At the kiosk the new holder's chore isn't Done: someone else's tick doesn't let them out.
+  h.test.run("UPDATE chores_settings SET gate_mode='block'");
+  doneFresh(h);
+  const reader = { page: (binding: string, id: string) => h.services().notion.page(binding, id) };
+  assert.equal((await kioskCheckOut(kioskContext(h, today, free, { notion: reader }))).outcome, "block");
+  assert.deepEqual(credit(), { [holder.memberId!]: 1, [free]: 0 });
+  // Unticked in Notion: the credit goes again.
+  page.properties.Done = { id: "done", type: "checkbox", checkbox: false };
+  page.last_edited_time = new Date(Date.now() + 12 * 60_000).toISOString();
+  await later(h, 21);
+  assert.deepEqual(credit(), { [holder.memberId!]: 0, [free]: 0 });
+}));
+
+test("N37: a change after the links edit was given up gets the full tries again", () => day(async (h) => {
+  matchAll();
+  const { DiscordError } = await import("./helpers/harness.ts");
+  let fails: (InstanceType<typeof DiscordError>)[] = [new DiscordError(500), new DiscordError(500), new DiscordError(500)];
+  h.discord.state.fail = (method) => method === "PATCH" ? fails.shift() : undefined;
+  const run = () => h.test.rows<{ dirty: number; tries: number }>("SELECT post_dirty AS dirty,post_edit_tries AS tries FROM chores_runs WHERE pass='assign'")[0]!;
+  await h.drain(); await later(h, 2); await later(h, 4);
+  assert.deepEqual([run().dirty, run().tries, h.discord.state.edits.length], [0, 3, 0], "given up after three tries");
+  // A Chore log row is written again later: its link belongs in the post, which gets three more tries.
+  h.test.run("UPDATE chores_log_rows SET notion_state='pending',notion_page_id=NULL,notion_url=NULL,attempts=0 WHERE chore_name='Sweep pit'");
+  fails = [new DiscordError(500)];
+  await later(h, 6);
+  assert.deepEqual([run().dirty, run().tries], [1, 1], "still dirty after one failed try");
+  await later(h, 8);
+  assert.equal(h.discord.state.edits.length, 1);
+  assert.deepEqual([run().dirty, run().tries], [0, 0]);
+}));
+
+test("N38: after the Chores database is changed, no assignment pass uses the previous database's chores", () => day(async (h, notion, today) => {
+  h.settings({ enabled: false });
+  await h.drain();
+  assert.equal(h.test.rows("SELECT 1 FROM chores_catalog WHERE active=1").length, 3, "the first database's chores");
+  // Another Chores database with a chore of its own, and the Chore log's Chore relation pointing at it.
+  notion.sources.set(ids.otherSource, { ...choresSource(), id: ids.otherSource, title: [{ plain_text: "Test Chores 2" }] });
+  notion.rows.set(ids.otherSource, [{ ...choreRow({ id: "e0000000-0000-4000-8000-000000000001", name: "Test other chore" }), parent: { type: "data_source_id", data_source_id: ids.otherSource } }]);
+  notion.sources.get(ids.logSource).properties.Chore.relation.data_source_id = ids.otherSource;
+  h.core.bind("chores", { databaseId: ids.choresDatabase, dataSourceId: ids.otherSource, name: "Test Chores 2" });
+  const verified = await h.setup("POST", "/verify", {});
+  assert.equal(verified.status, 200, verified.text);
+  h.settings({ enabled: true });
+  await h.drain();
+  assert.deepEqual([...new Set(live(h, today).map((row) => row.choreName))], ["Test other chore"]);
+  // Verifying the same database again keeps its copy.
+  assert.equal((await h.setup("POST", "/verify", {})).status, 200);
+  assert.equal(h.test.rows("SELECT 1 FROM chores_catalog WHERE active=1").length, 1);
 }));

@@ -43,7 +43,7 @@ Each database needs the columns below, of these types. They can have any names: 
 Chores 1.7.0 and later writes **one Chore log row per chore per meeting day**. Its Name is just the chore (for example "Classroom"), and Person lists everyone doing it that day: a chore that needs two people has one row with both. Chores finds its own rows by their Chore and Date, so renaming a row in Notion changes nothing.
 
 - **Changes:** a replacement, a hand reassignment on Today's chores or Reshuffle chores takes the old person off Person and puts the new one on, on the same row. No row is added or moved to the trash, and Status stays Assigned. Who was replaced is no longer recorded in Notion; Today's chores and Reports still show it.
-- **Done:** one Done box covers everyone on the row. They all get the credit, and all of them can check out at the kiosk. Once a row is ticked Done, nobody on it can be replaced, reassigned or reshuffled.
+- **Done:** one Done box covers everyone on the row. They all get the credit, and all of them can check out at the kiosk. Once a row is ticked Done, nobody on it can be replaced, reassigned or reshuffled. The credit goes to the members the row showed when it was ticked: if a chore is handed to someone else in the few minutes before Chores sees the tick, the member taken off it keeps the credit, and the new holder gets none.
 - **Missed:** after its day, a row whose Done is still empty says Missed (see Limits).
 - **Members without a Notion account** are left out of Person. Discord and Today's chores still name them.
 - **Unfilled places:** a row lists only the people picked. A chore nobody could be picked for gets no row.
@@ -86,7 +86,7 @@ The roster includes minors. Chores sends Notion only chore, date, people, status
 ## Limits
 
 - **One job, `chores.run`, every 5 minutes.** A pass can start up to 5 minutes after its time.
-- **The Chores database is read from Notion every 3 hours,** and again before a day's pass when that copy is over 6 hours old. **Refresh from Notion** on the Chores card reads it at once, for example after ticking Active on a new chore; the card shows when it was last read. Only chores with Active ticked are used.
+- **The Chores database is read from Notion every 3 hours,** and again before a day's pass when that copy is over 6 hours old. Choosing another Chores database empties the copy, so the next pass reads the new database first. **Refresh from Notion** on the Chores card reads it at once, for example after ticking Active on a new chore; the card shows when it was last read. Only chores with Active ticked are used.
 - **Fair picking counts from Attendance's reporting start date** (Settings > Attendance > Configuration); blank means all history. Chores has no season date of its own.
 - **Only required meetings get chores.** A day without one is skipped.
 - **An unclear Discord send is never repeated on its own.** Today's chores offers Retry. An unclear Chore log create is resolved by reading that day's Chore log for a row with the same Chore and Date.

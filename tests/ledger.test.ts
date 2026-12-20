@@ -18,16 +18,17 @@ test("picking counts days assigned, Done or not; credit counts only Done", () =>
   const rows = [
     row("m-a", "2026-11-02", "assigned", false), row("m-a", "2026-11-03", "assigned", true), row("m-a", "2026-11-04", "replacement", false),
     row("m-b", "2026-11-02", "assigned", true),
-    // Reassigned-away and unfilled slots count for nobody; dry-run rows never count.
-    row("m-c", "2026-11-02", "reassigned", true), row(null, "2026-11-02", "unfilled"), row("m-c", "2026-11-03", "assigned", true, true),
+    // Reassigned-away and unfilled slots count for nobody, unless the chore was ticked Done before its holder was taken off
+    // it (N36): then the day counts for them, assigned and Done. Dry-run rows never count.
+    row("m-c", "2026-11-02", "reassigned", true), row("m-d", "2026-11-02", "reassigned", false), row(null, "2026-11-02", "unfilled"), row("m-c", "2026-11-03", "assigned", true, true),
     // Two rows for one member on one day count once.
     row("m-b", "2026-11-05", "assigned", true), row("m-b", "2026-11-05", "replacement", true),
   ];
-  assert.deepEqual(Object.fromEntries(assignedDays(rows, null)), { "m-a": 3, "m-b": 2 });
-  assert.deepEqual(Object.fromEntries(creditedDays(rows, null)), { "m-a": 1, "m-b": 2 });
+  assert.deepEqual(Object.fromEntries(assignedDays(rows, null)), { "m-a": 3, "m-b": 2, "m-c": 1 });
+  assert.deepEqual(Object.fromEntries(creditedDays(rows, null)), { "m-a": 1, "m-b": 2, "m-c": 1 });
   // Only since the season start, and only before a given day when asked.
   assert.deepEqual(Object.fromEntries(assignedDays(rows, "2026-11-03")), { "m-a": 2, "m-b": 1 });
-  assert.deepEqual(Object.fromEntries(assignedDays(rows, null, "2026-11-04")), { "m-a": 2, "m-b": 1 });
+  assert.deepEqual(Object.fromEntries(assignedDays(rows, null, "2026-11-04")), { "m-a": 2, "m-b": 1, "m-c": 1 });
 });
 
 test("a member who never ticks Done is not picked again ahead of others for that reason", () => {
