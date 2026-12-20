@@ -70,8 +70,10 @@ export async function step(db: Database, services: JobServices, now: number): Pr
   }
   const date = localDate(now, zone);
 
-  // 1. The day's passes, when due. When the catalogue is empty or stale, one sweep of it runs first (finished or failed),
-  // then the pass goes ahead with what is there, so an empty Chores database or a Notion outage can't hold the pass up.
+  // 1. The day's passes, when due. When the catalogue is empty or stale, or no sweep has finished since another Chores
+  // database was verified (which empties it), one sweep of it runs first (finished or failed), then the pass goes ahead with
+  // what is there, so an empty Chores database or a Notion outage can't hold the pass up, and a sweep part way through
+  // can't pass for the whole catalogue.
   const time = localTime(now, zone);
   // Meeting mode reads today's required meetings for their start; fixed mode needs no read.
   const meetings = settings.scheduleMode === "meeting" ? await meetingsOnLocalDate(db as unknown as D1Database, installationId, date, { requiredOnly: true }) : undefined;
@@ -79,11 +81,13 @@ export async function step(db: Database, services: JobServices, now: number): Pr
   const plan = times ? await duePass(db, settings, times, date, time) : undefined;
   if (plan) {
     const stale = !catalog?.count || (catalog.oldest ?? 0) < now - catalogStale;
-    if (plan === "assign" && stale && notionOk) {
-      const dueMs = now - (toMinutes(time) - toMinutes(times!.assign) + 1) * minute;
+    if (plan === "assign" && notionOk) {
       const sync = await readSync(db, "catalog");
-      const tried = sync?.phase !== "read" && (sync?.finishedMs ?? 0) >= dueMs;
-      if (!tried) return catalogStep(db, services, schema!, connection, now, true);
+      if (stale || !sync?.finishedMs) {
+        const dueMs = now - (toMinutes(time) - toMinutes(times!.assign) + 1) * minute;
+        const tried = sync?.phase !== "read" && (sync?.finishedMs ?? 0) >= dueMs;
+        if (!tried) return catalogStep(db, services, schema!, connection, now, true);
+      }
     }
     const day = await loadDay(db, now, date);
     const result = plan === "assign" ? await assignPass(db, day, "schedule", null, now) : await replacementPass(db, day, "schedule", null, now);
@@ -408,9 +412,9 @@ async function markEvent(db: Database, id: string, kind: string, from?: string):
   return result.meta?.changes === 1;
 }
 
-/** A Chore log row was written for the day: its link belongs in the day's post. */
+/** A Chore log row was written for the day: its link belongs in the day's post, which gets the full tries again (N37). */
 const postDirty = (db: Database, date: string) =>
-  db.prepare("UPDATE chores_runs SET post_dirty=1 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND log_layout='chore'").bind(installationId, date);
+  db.prepare("UPDATE chores_runs SET post_dirty=1,post_edit_tries=0 WHERE installation_id=? AND run_date=? AND pass='assign' AND dry_run=0 AND log_layout='chore'").bind(installationId, date);
 
 // ---------------------------------------------------------------- Notion
 
@@ -781,10 +785,11 @@ type SyncRow = { phase: string; cursor: string | null; nextDueMs: number; starte
 const readSync = (db: Database, stream: "catalog" | "done") =>
   db.prepare("SELECT phase,cursor,next_due_ms AS nextDueMs,started_ms AS startedMs,finished_ms AS finishedMs,watermark,data_json AS data FROM chores_sync WHERE installation_id=? AND stream=?").bind(installationId, stream).first<SyncRow>();
 
-const saveSync = (db: Database, stream: "catalog" | "done", values: { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; watermark?: string | null; data?: string | null; finished?: number }) =>
-  db.prepare(`INSERT INTO chores_sync(installation_id,stream,phase,cursor,next_due_ms,started_ms,watermark,data_json,finished_ms) VALUES (?,?,?,?,?,?,?,?,?)
+/** Save a stream's sync state; with `guard`, only while that condition holds (a catalogue page: its database is still the one saved). */
+const saveSync = (db: Database, stream: "catalog" | "done", values: { phase: string; cursor: string | null; nextDueMs: number; startedMs: number | null; watermark?: string | null; data?: string | null; finished?: number }, guard?: { sql: string; bindings: readonly unknown[] }) =>
+  db.prepare(`INSERT INTO chores_sync(installation_id,stream,phase,cursor,next_due_ms,started_ms,watermark,data_json,finished_ms) SELECT ?,?,?,?,?,?,?,?,? WHERE ${guard?.sql ?? "1"}
     ON CONFLICT(installation_id,stream) DO UPDATE SET phase=excluded.phase,cursor=excluded.cursor,next_due_ms=excluded.next_due_ms,started_ms=excluded.started_ms,watermark=COALESCE(excluded.watermark,chores_sync.watermark),data_json=excluded.data_json,finished_ms=COALESCE(excluded.finished_ms,chores_sync.finished_ms),last_error=NULL`)
-    .bind(installationId, stream, values.phase, values.cursor, values.nextDueMs, values.startedMs, values.watermark ?? null, values.data ?? null, values.finished ?? null);
+    .bind(installationId, stream, values.phase, values.cursor, values.nextDueMs, values.startedMs, values.watermark ?? null, values.data ?? null, values.finished ?? null, ...(guard?.bindings ?? []));
 
 const weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 /** Days as a bit mask, bit 0 for Sunday; no recognisable day means every day (0). */
@@ -809,11 +814,19 @@ export async function refreshCatalog(db: Database, services: JobServices, now: n
   return "unfinished";
 }
 
-/** One page of the Chores database into the catalogue copy. A finished sweep marks chores it no longer saw inactive. */
+/**
+ * One page of the Chores database into the catalogue copy. A finished sweep marks chores it no longer saw inactive. Each
+ * page is written only while the saved layout still names the Chores database it was read from: verifying another one
+ * empties the copy and the sweep state (connection.ts), so a page read from the old database meanwhile is dropped, and the
+ * sweep starts over on the new one.
+ */
 async function catalogStep(db: Database, services: JobServices, schema: Schema, connection: ConnectionRow | null, now: number, force: boolean): Promise<Unit> {
   const sync = await readSync(db, "catalog");
   if (!force && sync?.phase !== "read" && (sync?.nextDueMs ?? 0) > now) return "idle";
   const started = sync?.phase === "read" ? sync.startedMs ?? now : now;
+  const sameDatabase = "EXISTS (SELECT 1 FROM chores_notion WHERE installation_id=? AND json_extract(schema_json,'$.chores.dataSourceId') IS ?)";
+  const source = [installationId, schema.chores.dataSourceId] as const;
+  const guard = { sql: sameDatabase, bindings: source };
   try {
     const page = await new ChoresNotion(services.notion).query("chores", 100, sync?.phase === "read" ? sync.cursor ?? undefined : undefined);
     const map = schema.chores.properties;
@@ -827,22 +840,23 @@ async function catalogStep(db: Database, services: JobServices, schema: Schema, 
       const days = ((pageProperty(result, map.days)?.multi_select ?? []) as { name?: string }[]).map((option) => String(option?.name ?? ""));
       // When the page was last edited: a change to its body means the checklist copy is read again (bodyStep).
       const edited = typeof result?.last_edited_time === "string" ? result.last_edited_time.slice(0, 40) : null;
-      return [db.prepare(`INSERT INTO chores_catalog(installation_id,page_id,name,area,active,people_needed,days_mask,page_url,seen_ms,edited_time) VALUES (?,?,?,?,?,?,?,?,?,?)
+      return [db.prepare(`INSERT INTO chores_catalog(installation_id,page_id,name,area,active,people_needed,days_mask,page_url,seen_ms,edited_time) SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${sameDatabase}
         ON CONFLICT(installation_id,page_id) DO UPDATE SET name=excluded.name,area=excluded.area,active=excluded.active,people_needed=excluded.people_needed,days_mask=excluded.days_mask,page_url=excluded.page_url,seen_ms=excluded.seen_ms,edited_time=excluded.edited_time`)
-        .bind(installationId, id, name, area, active, Number.isInteger(needed) && needed >= 1 ? Math.min(needed, 20) : 1, daysMask(days), validNotionUrl(result?.url) ?? null, now, edited)];
+        .bind(installationId, id, name, area, active, Number.isInteger(needed) && needed >= 1 ? Math.min(needed, 20) : 1, daysMask(days), validNotionUrl(result?.url) ?? null, now, edited, ...source)];
     });
-    if (page.next) statements.push(saveSync(db, "catalog", { phase: "read", cursor: page.next, nextDueMs: 0, startedMs: started }));
+    if (page.next) statements.push(saveSync(db, "catalog", { phase: "read", cursor: page.next, nextDueMs: 0, startedMs: started }, guard));
     else statements.push(
-      db.prepare("UPDATE chores_catalog SET active=0 WHERE installation_id=? AND seen_ms<?").bind(installationId, started),
-      saveSync(db, "catalog", { phase: "idle", cursor: null, nextDueMs: now + catalogEvery, startedMs: null, finished: now }),
+      db.prepare(`UPDATE chores_catalog SET active=0 WHERE installation_id=? AND seen_ms<? AND ${sameDatabase}`).bind(installationId, started, ...source),
+      saveSync(db, "catalog", { phase: "idle", cursor: null, nextDueMs: now + catalogEvery, startedMs: null, finished: now }, guard),
     );
     await db.batch(statements);
   } catch (error) {
     await notionError(db, connection, error, now);
     // A failed sweep counts as tried, so a due pass goes ahead with the copy it has; the sweep starts over in 15 minutes.
+    // Not recorded once another Chores database is saved: the new one's sweep hasn't been tried.
     await db.batch([
-      saveSync(db, "catalog", { phase: "idle", cursor: null, nextDueMs: now + 15 * minute, startedMs: null, finished: now }),
-      db.prepare("UPDATE chores_sync SET last_error=? WHERE installation_id=? AND stream='catalog'").bind(failure(error)?.code ?? "error", installationId),
+      saveSync(db, "catalog", { phase: "idle", cursor: null, nextDueMs: now + 15 * minute, startedMs: null, finished: now }, guard),
+      db.prepare(`UPDATE chores_sync SET last_error=? WHERE installation_id=? AND stream='catalog' AND ${sameDatabase}`).bind(failure(error)?.code ?? "error", installationId, ...source),
     ]);
     return "idle";
   }

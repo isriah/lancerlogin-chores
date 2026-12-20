@@ -4,6 +4,15 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [Unreleased]
+
+Requires LancerLogin Core `>=2.1.0-beta.19 <3.0.0` (module SDK `^1.15.0`), as 1.7.0. No migration; backup version 5.
+
+### Fixed
+
+- After three failed edits of the day's Discord post, a later Chore log row gets the full three tries again, not one.
+- Choosing another Chores database empties Chores' copy of the old one, and the next assignment pass reads the whole new database first. A sweep of the old database part way through, or a page of it read while the new one was saved, never leaves a partial or mixed list.
+
 ## [1.7.0] - 2026-12-03
 
 Requires LancerLogin Core `>=2.1.0-beta.19 <3.0.0` (module SDK `^1.15.0`). [Release notes](docs/releases/v1.7.0.md). Migrations 0009 and 0010 add `chores_log_rows` and columns on `chores_runs` and `chores_catalog`; backup version 5.

@@ -142,10 +142,15 @@ const coreMessages: Readonly<Record<string, string>> = {
 
 /**
  * Save the checked layouts. A different Chore log needs the Person-write check again. Verifying clears a recorded refusal:
- * it has just read everything.
+ * it has just read everything. A different Chores database empties the catalogue copy and starts its sweep over (N38), so
+ * no assignment pass can pick the previous database's chores: the next pass reads the new one first, as for an empty copy.
  */
 const connectionStatements = (db: Database, schema: Schema, actor: string, now: number): Statement[] => {
+  // Before the layout is saved: compared with the Chores database the saved layout names. None saved counts as different.
+  const otherChores = "NOT EXISTS (SELECT 1 FROM chores_notion WHERE installation_id=?1 AND json_extract(schema_json,'$.chores.dataSourceId') IS ?2)";
   return [
+    db.prepare(`DELETE FROM chores_catalog WHERE installation_id=?1 AND ${otherChores}`).bind(installationId, schema.chores.dataSourceId),
+    db.prepare(`DELETE FROM chores_sync WHERE installation_id=?1 AND stream='catalog' AND ${otherChores}`).bind(installationId, schema.chores.dataSourceId),
     db.prepare(`INSERT INTO chores_notion(installation_id,schema_json,verified_ms,updated_ms) VALUES (?1,?2,?3,?3)
       ON CONFLICT(installation_id) DO UPDATE SET schema_json=excluded.schema_json,verified_ms=excluded.verified_ms,schema_error=NULL,rejection_code=NULL,rejected_ms=NULL,updated_ms=excluded.updated_ms`)
       .bind(installationId, JSON.stringify(schema), now),
