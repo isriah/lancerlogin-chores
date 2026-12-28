@@ -1275,3 +1275,36 @@ test("N38: a sweep page read from the previous Chores database while another is 
   assert.deepEqual([...new Set(live(h, today).map((row) => row.choreName))].sort(), ["Test other chore 1", "Test other chore 2"]);
   assert.deepEqual(h.test.rows<{ id: string }>("SELECT page_id AS id FROM chores_catalog WHERE active=1").map((row) => row.id).sort(), newChores);
 }));
+
+test("a quiet Chore log costs few queries: idle steps are skipped, unchanged rows aren't written, and settled edits stop coming back", () => day(async (h, notion, today) => {
+  await h.drain();
+  const doneRow = () => h.test.rows<{ watermark: string; due: number }>("SELECT watermark,next_due_ms AS due FROM chores_sync WHERE stream='done'")[0]!;
+  const slice = async (minutes: number) => { const before = h.state.queries; const unit = await step(h.db, h.services() as any, Date.now() + minutes * 60_000); return { unit, queries: h.state.queries - before }; };
+  // Nothing due: settings and connection in one batch, the day's passes, then one question for all steps.
+  const idle = await slice(0);
+  assert.equal(idle.unit, "idle"); assert.ok(idle.queries <= 4, `${idle.queries} queries`);
+
+  // A sweep that finds the rows with Done as Chores has it writes none of them.
+  h.test.run("UPDATE chores_log_rows SET done_synced_ms=1"); h.test.run("UPDATE chores_assignments SET done_synced_ms=1");
+  await later(h, 6);
+  const synced = () => h.test.rows("SELECT 1 FROM chores_log_rows WHERE done_synced_ms<>1").length + h.test.rows("SELECT 1 FROM chores_assignments WHERE done_synced_ms<>1").length;
+  assert.equal(synced(), 0);
+
+  // While the newest edit is recent, the next sweep still starts before it; once settled, after it.
+  const newest = Math.max(...logRows(notion).map((row: any) => Date.parse(row.last_edited_time)));
+  assert.ok(Date.parse(doneRow().watermark) < newest);
+  await later(h, 30);
+  assert.equal(Date.parse(doneRow().watermark), newest + 60_000);
+  // An empty sweep moves nothing back.
+  await later(h, 40);
+  assert.equal(Date.parse(doneRow().watermark), newest + 60_000);
+
+  // A tick after that is still copied, to the row and to everyone on it, and only there.
+  const row = logRows(notion).find((item: any) => titleOf(item).startsWith("Classroom"));
+  row.properties.Done = { id: "done", type: "checkbox", checkbox: true };
+  row.last_edited_time = new Date(newest + 45 * 60_000).toISOString();
+  await later(h, 50);
+  assert.deepEqual(logOf(h, today).filter((item) => item.done === 1).map((item) => item.choreName), ["Classroom"]);
+  assert.deepEqual([...new Set(live(h, today).filter((item) => item.done === 1).map((item) => item.choreName))], ["Classroom"]);
+  assert.equal(live(h, today).filter((item) => item.done === 1).length, 2);
+}));

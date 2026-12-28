@@ -50,11 +50,13 @@ type SettingsRow = { enabled: number; dryRun: number; revision: number; assignTi
 
 /** The saved settings and label rules, creating the default row on first read. */
 export async function readSettings(db: Database, now: number): Promise<Settings> {
-  await db.prepare(defaultSettingsSql).bind(installationId, now).run();
-  const [row, rules] = await Promise.all([
+  const read = () => Promise.all([
     db.prepare("SELECT enabled,dry_run AS dryRun,revision,assign_time AS assignTime,reassign_time AS reassignTime,period,discord_channel_id AS channel,schedule_mode AS mode,assign_offset_minutes AS assignOffset,reassign_offset_minutes AS reassignOffset,kiosk_notice AS kioskNotice,gate_mode AS gateMode,pair_teams AS pairTeams FROM chores_settings WHERE installation_id=?").bind(installationId).first<SettingsRow>(),
     db.prepare("SELECT label_id AS labelId,role FROM chores_label_rules WHERE installation_id=? ORDER BY label_id").bind(installationId).all<{ labelId: string; role: string }>(),
   ]);
+  // Read first: the job reads the settings in every slice, and the row is missing only once.
+  let [row, rules] = await read();
+  if (!row) { await db.prepare(defaultSettingsSql).bind(installationId, now).run(); [row, rules] = await read(); }
   const ruleRows = rules.results ?? [];
   return {
     // A dry_run still set means migration 0006 hasn't applied yet: treat that installation as off, never as live.
