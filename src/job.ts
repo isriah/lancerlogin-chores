@@ -34,6 +34,8 @@ const catalogStale = 6 * 60 * minute;
  * under 5 minutes, so a run that comes a few seconds early doesn't skip the copy and leave 10 minutes between them.
  */
 const doneEvery = 4.5 * minute;
+/** Once this long has passed since the newest Chore log edit seen, no other edit from that minute can still turn up. */
+const doneSettled = 15 * minute;
 const deliveryDays = 7;
 const cronUnits = 6;
 
@@ -96,15 +98,39 @@ export async function step(db: Database, services: JobServices, now: number): Pr
     if (result.ok || result.code !== "attendance_unavailable" && result.code !== "done_stale") return "worked";
   }
 
-  // 2. Discord. 3. Notion writes. 4. The catalogue and Done copies.
-  if (await discordStep(db, services, settings, zone, date, now) === "worked") return "worked";
+  // 2. Discord. 3. Notion writes. 4. The catalogue and Done copies. Most slices find nothing in most of these, so one query
+  // first says which have work.
+  const waiting = await waitingWork(db, date, now);
+  if (waiting.discord && await discordStep(db, services, settings, zone, date, now) === "worked") return "worked";
   if (!notionOk) return "idle";
-  if (await notionStep(db, services, schema!, connection, date, now) === "worked") return "worked";
-  if (await catalogStep(db, services, schema!, connection, now, false) === "worked") return "worked";
-  if (await bodyStep(db, services, now) === "worked") return "worked";
+  if (waiting.notion && await notionStep(db, services, schema!, connection, date, now) === "worked") return "worked";
+  if (waiting.catalog && await catalogStep(db, services, schema!, connection, now, false) === "worked") return "worked";
+  if (waiting.body && await bodyStep(db, services, now) === "worked") return "worked";
   // Missed last, so marking a backlog never holds the Done copy up.
-  if (await doneStep(db, services, schema!, connection, date, now) === "worked") return "worked";
-  return missedStep(db, services, schema!, connection, date, now);
+  if (waiting.done && await doneStep(db, services, schema!, connection, date, now) === "worked") return "worked";
+  return waiting.missed ? missedStep(db, services, schema!, connection, date, now) : "idle";
+}
+
+/**
+ * Which steps may have work, in one query. Each answer covers at least everything its step looks for (the step still reads
+ * its own rows and decides), so a "no" safely skips the step's queries. Keep each condition at least as wide as its step's.
+ */
+async function waitingWork(db: Database, date: string, now: number) {
+  const due = (stream: string) => `NOT EXISTS (SELECT 1 FROM chores_sync WHERE installation_id=?1 AND stream='${stream}' AND phase<>'read' AND next_due_ms>?2)`;
+  const row = await db.prepare(`SELECT
+    EXISTS (SELECT 1 FROM chores_runs WHERE installation_id=?1 AND dry_run=0 AND run_date>=?3 AND (discord_state='pending' OR post_dirty=1))
+      OR EXISTS (SELECT 1 FROM chores_events WHERE installation_id=?1 AND kind IN ('reassign.slot.discord_pending','${listPending}','${listSending}')) AS discord,
+    EXISTS (SELECT 1 FROM chores_runs WHERE installation_id=?1 AND dry_run=0 AND status IN ('planned','delivering'))
+      OR EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=?1 AND dry_run=0 AND notion_state IN ('pending','uncertain') AND run_date>=?4)
+      OR EXISTS (SELECT 1 FROM chores_log_rows WHERE installation_id=?1 AND (notion_state IN ('pending','uncertain') OR notion_state='created' AND people_rev>people_synced_rev AND done=0 AND run_date>=?4)) AS notion,
+    ${due("catalog")} AS catalog,
+    EXISTS (SELECT 1 FROM chores_catalog WHERE installation_id=?1 AND active=1 AND edited_time IS NOT NULL AND (body_edited_time IS NULL OR body_edited_time<>edited_time)) AS body,
+    ${due("done")} AS done,
+    EXISTS (SELECT 1 FROM chores_assignments WHERE installation_id=?1 AND dry_run=0 AND notion_state='created' AND notion_page_id IS NOT NULL AND (done=1 AND missed='marked' OR done=0 AND missed IS NULL AND run_date<?6 AND run_date>=?5))
+      OR EXISTS (SELECT 1 FROM chores_log_rows WHERE installation_id=?1 AND notion_state='created' AND notion_page_id IS NOT NULL AND (done=1 AND missed='marked' OR done=0 AND missed IS NULL AND run_date<?6 AND run_date>=?5)) AS missed`)
+    .bind(installationId, now, addDays(date, -1), addDays(date, -deliveryDays), addDays(date, -missedDays), date)
+    .first<Record<"discord" | "notion" | "catalog" | "body" | "done" | "missed", number>>();
+  return { discord: row?.discord === 1, notion: row?.notion === 1, catalog: row?.catalog === 1, body: row?.body === 1, done: row?.done === 1, missed: row?.missed === 1 };
 }
 
 /** Which pass is due now, if any: the assignment pass from its time, the replacement pass from its time after that. */
@@ -830,7 +856,7 @@ async function catalogStep(db: Database, services: JobServices, schema: Schema, 
   try {
     const page = await new ChoresNotion(services.notion).query("chores", 100, sync?.phase === "read" ? sync.cursor ?? undefined : undefined);
     const map = schema.chores.properties;
-    const statements: Statement[] = page.results.flatMap((result) => {
+    const chores = page.results.flatMap((result) => {
       const id = canonicalId(result?.id);
       if (!id || result?.in_trash || result?.archived) return [];
       const name = plainText(pageProperty(result, map.name)?.title).trim().slice(0, 200) || "Untitled chore";
@@ -840,10 +866,15 @@ async function catalogStep(db: Database, services: JobServices, schema: Schema, 
       const days = ((pageProperty(result, map.days)?.multi_select ?? []) as { name?: string }[]).map((option) => String(option?.name ?? ""));
       // When the page was last edited: a change to its body means the checklist copy is read again (bodyStep).
       const edited = typeof result?.last_edited_time === "string" ? result.last_edited_time.slice(0, 40) : null;
-      return [db.prepare(`INSERT INTO chores_catalog(installation_id,page_id,name,area,active,people_needed,days_mask,page_url,seen_ms,edited_time) SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${sameDatabase}
-        ON CONFLICT(installation_id,page_id) DO UPDATE SET name=excluded.name,area=excluded.area,active=excluded.active,people_needed=excluded.people_needed,days_mask=excluded.days_mask,page_url=excluded.page_url,seen_ms=excluded.seen_ms,edited_time=excluded.edited_time`)
-        .bind(installationId, id, name, area, active, Number.isInteger(needed) && needed >= 1 ? Math.min(needed, 20) : 1, daysMask(days), validNotionUrl(result?.url) ?? null, now, edited, ...source)];
+      return [[id, name, area, active, Number.isInteger(needed) && needed >= 1 ? Math.min(needed, 20) : 1, daysMask(days), validNotionUrl(result?.url) ?? null, edited]];
     });
+    // The whole page in one statement: one per chore costs a slice several milliseconds of CPU.
+    const statements: Statement[] = chores.length ? [
+      db.prepare(`INSERT INTO chores_catalog(installation_id,page_id,name,area,active,people_needed,days_mask,page_url,seen_ms,edited_time)
+        SELECT ?,value->>0,value->>1,value->>2,value->>3,value->>4,value->>5,value->>6,?,value->>7 FROM json_each(?) WHERE ${sameDatabase}
+        ON CONFLICT(installation_id,page_id) DO UPDATE SET name=excluded.name,area=excluded.area,active=excluded.active,people_needed=excluded.people_needed,days_mask=excluded.days_mask,page_url=excluded.page_url,seen_ms=excluded.seen_ms,edited_time=excluded.edited_time`)
+        .bind(installationId, now, JSON.stringify(chores), ...source),
+    ] : [];
     if (page.next) statements.push(saveSync(db, "catalog", { phase: "read", cursor: page.next, nextDueMs: 0, startedMs: started }, guard));
     else statements.push(
       db.prepare(`UPDATE chores_catalog SET active=0 WHERE installation_id=? AND seen_ms<? AND ${sameDatabase}`).bind(installationId, started, ...source),
@@ -893,7 +924,8 @@ async function bodyStep(db: Database, services: JobServices, now: number): Promi
 
 /**
  * One page of Chore log rows edited since the last sweep, copying Done onto what it belongs to: an old-layout row's one
- * holder, or a shared row and everyone holding its chore now (one Done box covers them all).
+ * holder, or a shared row and everyone holding its chore now (one Done box covers them all). Only rows whose Done changed
+ * are written, a page at a time: the newest edits come back in every sweep until they have settled (doneSettled).
  */
 async function doneStep(db: Database, services: JobServices, schema: Schema, connection: ConnectionRow | null, date: string, now: number): Promise<Unit> {
   const [sync, any] = await Promise.all([
@@ -907,22 +939,25 @@ async function doneStep(db: Database, services: JobServices, schema: Schema, con
   try {
     const page = await new ChoresNotion(services.notion).query("log", 50, sync?.phase === "read" ? sync.cursor ?? undefined : undefined, { timestamp: "last_edited_time", last_edited_time: { on_or_after: from } });
     let latest = seen;
-    const statements: Statement[] = [];
+    const ticked: string[] = [], unticked: string[] = [];
     for (const result of page.results) {
       const id = canonicalId(result?.id);
       if (!id) continue;
       if (typeof result?.last_edited_time === "string" && result.last_edited_time > latest) latest = result.last_edited_time;
-      const done = pageProperty(result, schema.log.properties.done)?.checkbox === true ? 1 : 0;
-      statements.push(
-        db.prepare(`UPDATE chores_assignments SET done=?,done_synced_ms=? WHERE installation_id=? AND dry_run=0 AND (notion_page_id=? OR status IN ('assigned','replacement')
-          AND EXISTS (SELECT 1 FROM chores_log_rows l WHERE l.installation_id=chores_assignments.installation_id AND l.run_date=chores_assignments.run_date AND l.chore_page_id=chores_assignments.chore_page_id AND l.notion_page_id=?))`).bind(done, now, installationId, id, id),
-        db.prepare("UPDATE chores_log_rows SET done=?,done_synced_ms=? WHERE installation_id=? AND notion_page_id=?").bind(done, now, installationId, id),
-      );
+      (pageProperty(result, schema.log.properties.done)?.checkbox === true ? ticked : unticked).push(id);
     }
+    const statements: Statement[] = [[0, unticked] as const, [1, ticked] as const].flatMap(([done, pages]) => pages.length ? [
+      db.prepare(`UPDATE chores_assignments SET done=?1,done_synced_ms=?2 WHERE installation_id=?3 AND dry_run=0 AND done<>?1 AND (notion_page_id IN (SELECT value FROM json_each(?4)) OR status IN ('assigned','replacement')
+        AND EXISTS (SELECT 1 FROM chores_log_rows l WHERE l.installation_id=chores_assignments.installation_id AND l.run_date=chores_assignments.run_date AND l.chore_page_id=chores_assignments.chore_page_id AND l.notion_page_id IN (SELECT value FROM json_each(?4))))`).bind(done, now, installationId, JSON.stringify(pages)),
+      db.prepare("UPDATE chores_log_rows SET done=?1,done_synced_ms=?2 WHERE installation_id=?3 AND done<>?1 AND notion_page_id IN (SELECT value FROM json_each(?4))").bind(done, now, installationId, JSON.stringify(pages)),
+    ] : []);
+    // Notion gives edit times to the minute. The next sweep starts a minute before the newest edit seen, so an edit made
+    // during this sweep is not missed; once that edit is old enough, just after it, so the same rows stop coming back.
+    const settled = page.results.length > 0 && (sync?.phase === "read" ? sync.startedMs ?? now : now) - Date.parse(latest) >= doneSettled;
+    const watermark = new Date(Math.max(Date.parse(latest) + (settled ? minute : -minute), Date.parse(from))).toISOString();
     statements.push(page.next
       ? saveSync(db, "done", { phase: "read", cursor: page.next, nextDueMs: 0, startedMs: sync?.startedMs ?? now, data: latest })
-      // Next sweep starts a minute before the newest edit seen, so an edit made during this sweep is not missed.
-      : saveSync(db, "done", { phase: "idle", cursor: null, nextDueMs: now + doneEvery, startedMs: null, watermark: new Date(Math.max(Date.parse(latest) - minute, Date.parse(from))).toISOString(), finished: now }));
+      : saveSync(db, "done", { phase: "idle", cursor: null, nextDueMs: now + doneEvery, startedMs: null, watermark, finished: now }));
     await db.batch(statements);
   } catch (error) {
     await notionError(db, connection, error, now);

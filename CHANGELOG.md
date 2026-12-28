@@ -4,6 +4,14 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.7.2] - 2026-12-28
+
+Requires LancerLogin Core `>=2.1.0-beta.19 <3.0.0` (module SDK `^1.15.0`), as 1.7.1. [Release notes](docs/releases/v1.7.2.md). No migration; backup version 5.
+
+### Changed
+
+- The background job uses less CPU and fewer D1 queries. One query says which steps have work, so the others are skipped; Done is written only where it changed; and a Chore log nobody has edited for 15 minutes stops returning the same rows.
+
 ## [1.7.1] - 2026-12-20
 
 Requires LancerLogin Core `>=2.1.0-beta.19 <3.0.0` (module SDK `^1.15.0`), as 1.7.0. [Release notes](docs/releases/v1.7.1.md). No migration; backup version 5.

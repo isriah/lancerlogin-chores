@@ -9,9 +9,17 @@ export async function timeZone(db: Database): Promise<string> {
 
 type Parts = { readonly year: number; readonly month: number; readonly day: number; readonly hour: number; readonly minute: number; readonly second: number };
 
+/** One formatter per zone: making one costs far more CPU than using it. */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function formatter(zone: string): Intl.DateTimeFormat {
+  let found = formatters.get(zone);
+  if (!found) formatters.set(zone, found = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+  return found;
+}
+
 function parts(ms: number, zone: string): Parts {
   const values: Record<string, number> = {};
-  for (const part of new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(ms)) {
+  for (const part of formatter(zone).formatToParts(ms)) {
     if (part.type !== "literal") values[part.type] = Number(part.value);
   }
   return { year: values.year!, month: values.month!, day: values.day!, hour: values.hour! % 24, minute: values.minute!, second: values.second! };
